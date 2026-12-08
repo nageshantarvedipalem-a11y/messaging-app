@@ -7,7 +7,8 @@ const multer = require("multer");
 const { Server } = require("socket.io");
 require("dotenv").config();
 
-const { initDb } = require("./db");
+const crypto = require("crypto");
+const { initDb, pool, toUser } = require("./db");
 const usersRouter = require("./routes/users");
 const { router: chatsRouter, saveMessage } = require("./routes/chats");
 const callsRouter = require("./routes/calls");
@@ -63,11 +64,48 @@ const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET", "POST"] },
 });
 
+// ---- Desktop login by QR code ----
+// The desktop asks for a short-lived token and waits in a socket room.
+// A phone that is already logged in scans the QR and approves the token,
+// and the desktop receives that user's profile.
+const LINK_TTL_MS = 2 * 60 * 1000;
+const linkTokens = new Map(); // token -> { socketId, expires }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [t, v] of linkTokens) if (v.expires < now) linkTokens.delete(t);
+}, 30 * 1000).unref();
+
+app.post("/users/auth/link-approve", async (req, res) => {
+  const { token, userId } = req.body || {};
+  const entry = token && linkTokens.get(token);
+  if (!entry || entry.expires < Date.now()) {
+    return res.status(400).json({ msg: "This QR code has expired. Refresh it on the computer." });
+  }
+  try {
+    const [rows] = await pool.query("SELECT * FROM users WHERE user_id = ?", [userId]);
+    if (!rows.length) return res.status(404).json({ msg: "Log in on your phone first." });
+    linkTokens.delete(token);
+    io.to(entry.socketId).emit("link:approved", { userData: toUser(rows[0]) });
+    res.json({ success: true });
+  } catch (err) {
+    console.error("link-approve error:", err);
+    res.status(500).json({ msg: "Could not link device" });
+  }
+});
+
 const activeUsers = new Set();
 const userSocketMap = new Map();
 const activeCalls = new Map();
 
 io.on("connection", (socket) => {
+  socket.on("link:create", (_, reply) => {
+    for (const [t, v] of linkTokens) if (v.socketId === socket.id) linkTokens.delete(t);
+    const token = crypto.randomBytes(16).toString("hex");
+    linkTokens.set(token, { socketId: socket.id, expires: Date.now() + LINK_TTL_MS });
+    if (typeof reply === "function") reply({ token, expiresIn: LINK_TTL_MS });
+  });
+
   socket.on("privateMessage", async (data) => {
     try {
       const saved = await saveMessage(data);
@@ -120,6 +158,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
+    for (const [t, v] of linkTokens) if (v.socketId === socket.id) linkTokens.delete(t);
     const userId = userSocketMap.get(socket.id);
     if (!userId) return;
     userSocketMap.delete(socket.id);

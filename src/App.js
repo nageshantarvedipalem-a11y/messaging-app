@@ -5,7 +5,8 @@ import { BrowserRouter as Router, Route, Routes } from "react-router-dom";
 import "./App.css";
 
 // components
-import PhoneLogin from "./auth/phoneLogin";
+import Login from "./auth/login";
+import LinkDevice from "./auth/linkDevice";
 import Chat from "./components/chat/chat";
 import Call from "./components/call/call";
 import ScrollToTop from "./ScrollToTop";
@@ -36,7 +37,8 @@ function App() {
             <ScrollToTop />
             <ToastContainer />
             <Routes>
-              <Route path="/login" element={<PhoneLogin />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="/link" element={<LinkDevice />} />
               <Route path="/" element={<ChatWrapper />}>
                 <Route path="/" element={<Chat />} />
                 <Route path="/call" element={<Call />} />

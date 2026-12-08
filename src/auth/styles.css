@@ -514,3 +514,36 @@ font-size: 12px;
   margin-top: 8px;
   align-self: center;
 }
+
+/* ---- Link a computer (phone side) ---- */
+.link-device {
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+}
+.link-device h2 {
+  margin: 4px 0 0;
+  font-weight: 500;
+}
+.link-device p {
+  color: #cfd6d3;
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+.primary-btn {
+  width: 100%;
+  height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: #01a066;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primary-btn:disabled {
+  opacity: 0.6;
+}

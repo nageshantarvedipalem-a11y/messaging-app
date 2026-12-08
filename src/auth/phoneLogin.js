@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import PhoneInput from "react-phone-input-2";
 import "react-phone-input-2/lib/style.css";
 import { ClipLoader } from "react-spinners";
@@ -9,8 +9,11 @@ import { APP_NAME } from "../config";
 import { requestOtp, verifyOtp } from "../services/otpService";
 import "./styles.css";
 
-function PhoneLogin() {
+function PhoneLogin({ remember = true, onBack, embedded = false }) {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const next = params.get("next");
+  const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
   const { signIn, isAuthenticated, notifyError } = useAuth();
 
   const [step, setStep] = useState("phone"); // "phone" | "otp"
@@ -23,8 +26,8 @@ function PhoneLogin() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (isAuthenticated) navigate("/", { replace: true });
-  }, [isAuthenticated, navigate]);
+    if (isAuthenticated) navigate(safeNext, { replace: true });
+  }, [isAuthenticated, navigate, safeNext]);
 
   const sendOtp = async (e) => {
     e && e.preventDefault();
@@ -61,7 +64,7 @@ function PhoneLogin() {
     setLoading(true);
     try {
       const res = await verifyOtp("+" + phone, otp, name.trim());
-      signIn(res.userData);
+      signIn(res.userData, remember);
     } catch (err) {
       setError(err.message);
       notifyError && notifyError(err.message);
@@ -70,8 +73,7 @@ function PhoneLogin() {
     }
   };
 
-  return (
-    <div className="sign-container">
+  const form = (
       <div className="form-container">
         <div className="title-container">
           <div className="auth-logo-container">
@@ -149,8 +151,17 @@ function PhoneLogin() {
             </button>
           </form>
         )}
+        {onBack && (
+          <button type="button" className="link-btn back-to-qr" onClick={onBack}>
+            ← Log in with QR code instead
+          </button>
+        )}
       </div>
+  );
 
+  return (
+    <div className={embedded ? "phone-login-embedded" : "sign-container"}>
+      {form}
       {loading && (
         <div className="loading-animation-container">
           <div className="loading-animation">

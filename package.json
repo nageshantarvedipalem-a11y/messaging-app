@@ -12,6 +12,7 @@
     "leaflet-defaulticon-compatibility": "^0.1.2",
     "libphonenumber-js": "^1.11.8",
     "peerjs": "^1.5.4",
+    "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-currency-input-field": "^3.8.0",
     "react-dom": "^18.3.1",
