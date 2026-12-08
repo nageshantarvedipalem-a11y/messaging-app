@@ -5,6 +5,7 @@ services:
     runtime: node
     rootDir: server
     plan: free
+    autoDeployTrigger: checksPass
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /health

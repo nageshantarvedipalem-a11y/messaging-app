@@ -36,7 +36,7 @@ The app opens at http://localhost:3000 and talks to the backend at http://localh
 4. When it's live, open `https://<your-service>.onrender.com/health` — it should say `{"status":"ok"}`.
 
 ### Frontend on Hostinger
-`.github/workflows/deploy-frontend.yml` builds the app and uploads it by FTP on every push to `main`.
+`.github/workflows/ci-cd.yml` builds and tests on every push. On `main` it uploads the frontend by FTP, and Render redeploys the backend once the checks pass.
 Add these in GitHub → Settings → Secrets and variables → Actions:
 
 | Name | Type | Value |
