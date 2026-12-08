@@ -17,11 +17,18 @@ const schema = [
     id INT AUTO_INCREMENT PRIMARY KEY,
     user_id VARCHAR(100) NOT NULL UNIQUE,
     name VARCHAR(150) NOT NULL,
-    email VARCHAR(190) NOT NULL UNIQUE,
-    phone_number VARCHAR(40) DEFAULT '',
+    email VARCHAR(190) NULL UNIQUE,
+    phone_number VARCHAR(20) NULL UNIQUE,
     profile VARCHAR(500) DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  ) CHARACTER SET utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS otp_codes (
+    phone_number VARCHAR(20) PRIMARY KEY,
+    code VARCHAR(6) NOT NULL,
+    attempts INT DEFAULT 0,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   ) CHARACTER SET utf8mb4`,
   `CREATE TABLE IF NOT EXISTS blocked_users (
     user_id VARCHAR(100) NOT NULL,
@@ -94,8 +101,8 @@ function toUser(row) {
     _id: row.id,
     userId: row.user_id,
     name: row.name,
-    email: row.email,
-    phoneNumber: row.phone_number,
+    email: row.email || "",
+    phoneNumber: row.phone_number || "",
     profile: row.profile,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

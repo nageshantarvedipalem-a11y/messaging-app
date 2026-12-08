@@ -7,7 +7,10 @@ Real-time chat with audio/video calls.
 - **Database:** MySQL (Hostinger). Tables are created automatically when the backend starts.
 - **Calls:** WebRTC via PeerJS
 
-No passwords: people join with a name and email, and friends add them by that email.
+Login is by **phone number + OTP**. Friends add each other by phone number.
+
+**OTP on screen (current mode):** while the backend env var `OTP_DISPLAY=true` (default), the 6-digit code is shown on the login screen under the OTP box, so no SMS is needed for testing.
+**Going live with Firebase:** replace the two functions in `src/services/otpService.js` with Firebase phone auth (`signInWithPhoneNumber` / `confirmationResult.confirm`), then set `OTP_DISPLAY=false` on Render so codes are never returned by the API.
 
 ## Run locally
 

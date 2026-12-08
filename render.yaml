@@ -22,5 +22,7 @@ services:
         value: u356539949_messaging
       - key: DB_PASSWORD
         sync: false
+      - key: OTP_DISPLAY
+        value: "true"
       - key: CLIENT_URL
         value: https://steady-green-dove-24.hostingersite.com

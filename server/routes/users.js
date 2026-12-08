@@ -27,28 +27,79 @@ const randomString = (len) => {
   return s;
 };
 
-// Join: no password. Returns the user for this email, creating it if new.
-router.post("/join", async (req, res) => {
-  const name = (req.body.name || "").trim();
-  const email = (req.body.email || "").trim().toLowerCase();
-  if (!name || !email) {
-    return res.status(400).json({ msg: "Name and email are required" });
-  }
+// ---- Phone login with OTP ----
+// OTP_DISPLAY=true (default) returns the code in the API response so the app
+// can show it on screen. Set OTP_DISPLAY=false once a real SMS/Firebase sender
+// is connected.
+const OTP_TTL_MIN = 5;
+const OTP_MAX_ATTEMPTS = 5;
+const showOtp = () => String(process.env.OTP_DISPLAY || "true").toLowerCase() !== "false";
+
+// Keep "+" and digits only. Expect a country code, e.g. +919876543210
+const normalizePhone = (p) => {
+  const s = String(p || "").replace(/[^\d+]/g, "");
+  const digits = s.replace(/\+/g, "");
+  if (digits.length < 8 || digits.length > 15) return null;
+  return "+" + digits;
+};
+
+router.post("/request-otp", async (req, res) => {
+  const phone = normalizePhone(req.body.phone);
+  if (!phone) return res.status(400).json({ msg: "Enter a valid phone number with country code" });
   try {
-    const [rows] = await pool.query("SELECT * FROM users WHERE email = ?", [email]);
-    if (rows.length) {
-      return res.json({ success: true, userData: toUser(rows[0]) });
-    }
-    const userId = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${randomString(8)}`;
-    await pool.query(
-      "INSERT INTO users (user_id, name, email) VALUES (?, ?, ?)",
-      [userId, name, email]
+    const [recent] = await pool.query(
+      "SELECT created_at FROM otp_codes WHERE phone_number = ? AND created_at > NOW() - INTERVAL 30 SECOND",
+      [phone]
     );
+    if (recent.length) return res.status(429).json({ msg: "Please wait 30 seconds before asking for a new OTP" });
+
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    await pool.query(
+      `REPLACE INTO otp_codes (phone_number, code, attempts, expires_at, created_at)
+       VALUES (?, ?, 0, NOW() + INTERVAL ? MINUTE, NOW())`,
+      [phone, code, OTP_TTL_MIN]
+    );
+    const [existing] = await pool.query("SELECT id FROM users WHERE phone_number = ?", [phone]);
+    const body = { success: true, phone, isNewUser: !existing.length, expiresInMinutes: OTP_TTL_MIN };
+    if (showOtp()) body.otp = code; // display mode, until SMS/Firebase is added
+    res.json(body);
+  } catch (err) {
+    console.error("request-otp error:", err);
+    res.status(500).json({ msg: "Could not send OTP" });
+  }
+});
+
+router.post("/verify-otp", async (req, res) => {
+  const phone = normalizePhone(req.body.phone);
+  const otp = String(req.body.otp || "").trim();
+  const name = String(req.body.name || "").trim();
+  if (!phone || !otp) return res.status(400).json({ msg: "Phone and OTP are required" });
+  try {
+    const [rows] = await pool.query(
+      "SELECT code, attempts, expires_at < NOW() AS expired FROM otp_codes WHERE phone_number = ?",
+      [phone]
+    );
+    if (!rows.length) return res.status(400).json({ msg: "Request an OTP first" });
+    const rec = rows[0];
+    if (rec.expired) return res.status(400).json({ msg: "OTP expired, request a new one" });
+    if (rec.attempts >= OTP_MAX_ATTEMPTS) return res.status(429).json({ msg: "Too many attempts, request a new OTP" });
+    if (rec.code !== otp) {
+      await pool.query("UPDATE otp_codes SET attempts = attempts + 1 WHERE phone_number = ?", [phone]);
+      return res.status(400).json({ msg: "Incorrect OTP" });
+    }
+    await pool.query("DELETE FROM otp_codes WHERE phone_number = ?", [phone]);
+
+    const [found] = await pool.query("SELECT * FROM users WHERE phone_number = ?", [phone]);
+    if (found.length) return res.json({ success: true, userData: toUser(found[0]) });
+
+    if (!name) return res.status(400).json({ msg: "Name is required for new users" });
+    const userId = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "user"}_${randomString(8)}`;
+    await pool.query("INSERT INTO users (user_id, name, phone_number) VALUES (?, ?, ?)", [userId, name, phone]);
     const [created] = await pool.query("SELECT * FROM users WHERE user_id = ?", [userId]);
     res.status(201).json({ success: true, userData: toUser(created[0]) });
   } catch (err) {
-    console.error("join error:", err);
-    res.status(500).json({ msg: "Could not join" });
+    console.error("verify-otp error:", err);
+    res.status(500).json({ msg: "Could not verify OTP" });
   }
 });
 
@@ -117,3 +168,4 @@ router.get("/blocked-users/:userId", async (req, res) => {
 });
 
 module.exports = router;
+module.exports.normalizePhone = normalizePhone;

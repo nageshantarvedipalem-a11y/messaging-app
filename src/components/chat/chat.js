@@ -330,15 +330,16 @@ const Chat = () => {
     setIsAddNewContactVisible((prev) => !prev);
   };
 
-  const validateEmail = (email) => {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(email);
+  // Phone number with country code, e.g. +91 98765 43210
+  const validateContact = (value) => {
+    const digits = String(value).replace(/\D/g, "");
+    return digits.length >= 8 && digits.length <= 15;
   };
 
   const handleChange = (e) => {
     const { value } = e.target;
     setAddEmail(value);
-    if (validateEmail(value)) {
+    if (validateContact(value)) {
       setErrors((prevErrors) => ({ ...prevErrors, email: "" }));
     }
   };
@@ -346,51 +347,44 @@ const Chat = () => {
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!addEmail) {
-      setErrors({ email: "Email is required." });
+      setErrors({ email: "Phone number is required." });
       return;
     }
 
-    if (!validateEmail(addEmail)) {
-      setErrors({ email: "Invalid email format." });
+    if (!validateContact(addEmail)) {
+      setErrors({ email: "Enter the number with country code, e.g. +91 98765 43210" });
       return;
     }
-    saveChatList(user.userId, addEmail, "No message found");
+    const contact = addEmail.trim().startsWith("+") ? addEmail.trim() : "+" + addEmail.replace(/\D/g, "");
+    saveChatList(user.userId, contact, "");
   };
 
-  const saveChatList = async (userId, chatPartnerEmail, lastMessage) => {
+  const saveChatList = async (userId, contact, lastMessage) => {
     try {
-      const response = await fetch(
-        `${API_URL}/chatlists/add-chatlist`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ userId, chatPartnerEmail, lastMessage }),
-        }
-      );
-
+      const response = await fetch(`${API_URL}/chatlists/add-chatlist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, contact, lastMessage }),
+      });
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        const error = await response.json();
-        setErrors({ email: "Failed to save chat list." });
+        setErrors({ email: data.error || "Could not add contact." });
+        return;
       }
-
-      const data = await response.json();
-      // console.log("Chat list saved:", data);
       setIsNewContact(false);
       setAddEmail("");
       setErrors({});
       fetchChatsLists();
     } catch (error) {
       console.error("Error saving chat list:", error.message);
-      setErrors({ email: "User not found. Send them an invite link" });
+      setErrors({ email: "Could not add contact. Check your connection." });
     }
   };
 
   const handleUserInvite = async () => {
     try {
       const siteUrl = window.location.href;
-      const inviteUrl = `${siteUrl}?ref=${encodeURIComponent(user.email)}`;
+      const inviteUrl = `${siteUrl}?ref=${encodeURIComponent(user.phoneNumber || user.userId)}`;
 
       const shareData = {
         title: "Join me on this chat app!",
@@ -699,7 +693,7 @@ const Chat = () => {
         </div>
         <div className="selected-user-profile-name">
           <span className="selected-user-name">{selectedUser.name}</span>
-          <span className="selected-user-email">{selectedUser.email}</span>
+          <span className="selected-user-email">{selectedUser.phoneNumber || selectedUser.email}</span>
         </div>
         <div className="selected-user-call-wrapper">
           <button
@@ -891,7 +885,8 @@ const Chat = () => {
               name="emailOrUserId"
               value={addEmail}
               onChange={handleChange}
-              placeholder="Enter email"
+              placeholder="Phone number, e.g. +91 98765 43210"
+              inputMode="tel"
               className={errors.email ? "error-input" : ""}
             />
             {errors.email && (

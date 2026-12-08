@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useState } from "react";
-import { API_URL } from "../config";
 import { useToast } from "./ToastContext";
 
 const AuthContext = createContext();
@@ -29,25 +28,11 @@ export const AuthProvider = ({ children }) => {
     if (u && u.userId) localStorage.setItem(STORAGE_KEY, JSON.stringify(u));
   };
 
-  // No password: enter a name and email to start chatting
-  const join = async (name, email) => {
-    setIsLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/users/auth/join`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.userData) throw new Error(data.msg || "Could not join");
-      setUser(data.userData);
-      setAuthenticated(true);
-      notifySuccess(`Welcome, ${data.userData.name}!`);
-    } catch (err) {
-      notifyError(err.message || "Something went wrong");
-    } finally {
-      setIsLoading(false);
-    }
+  // Called after the OTP is verified
+  const signIn = (userData) => {
+    setUser(userData);
+    setAuthenticated(true);
+    notifySuccess(`Welcome, ${userData.name}!`);
   };
 
   const logOut = () => {
@@ -58,7 +43,7 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider
-      value={{ user, setUser, isAuthenticated, setAuthenticated, isLoading, join, logOut }}
+      value={{ user, setUser, isAuthenticated, setAuthenticated, isLoading, setIsLoading, signIn, logOut, notifyError }}
     >
       {children}
     </AuthContext.Provider>

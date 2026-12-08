@@ -1,5 +1,6 @@
 const express = require("express");
 const { pool, toUser, toMessage, getChat } = require("../db");
+const { normalizePhone } = require("./users");
 
 const router = express.Router();
 
@@ -29,18 +30,25 @@ async function saveMessage({ senderId, receiverId, message, fileUrl, productUrl 
   return toMessage(rows[0]);
 }
 
-// Add a contact by email
+// Add a contact by phone number (email also accepted)
 router.post("/chatlists/add-chatlist", async (req, res) => {
-  const { userId, chatPartnerEmail, lastMessage } = req.body;
-  if (!userId || !chatPartnerEmail) {
-    return res.status(400).json({ error: "Both userId and chatPartnerEmail are required." });
+  const { userId, lastMessage } = req.body;
+  const contact = String(req.body.contact || req.body.chatPartnerEmail || "").trim();
+  if (!userId || !contact) {
+    return res.status(400).json({ error: "userId and a phone number are required." });
   }
   try {
-    const [rows] = await pool.query("SELECT * FROM users WHERE email = ?", [
-      chatPartnerEmail.trim().toLowerCase(),
-    ]);
-    if (!rows.length) return res.status(404).json({ error: "User not found." });
+    let rows;
+    if (contact.includes("@")) {
+      [rows] = await pool.query("SELECT * FROM users WHERE email = ?", [contact.toLowerCase()]);
+    } else {
+      const phone = normalizePhone(contact);
+      if (!phone) return res.status(400).json({ error: "Enter a valid phone number with country code." });
+      [rows] = await pool.query("SELECT * FROM users WHERE phone_number = ?", [phone]);
+    }
+    if (!rows.length) return res.status(404).json({ error: "No user with that number yet. Send them an invite link." });
     const peerId = rows[0].user_id;
+    if (peerId === userId) return res.status(400).json({ error: "That's your own number." });
     await pool.query(
       `INSERT IGNORE INTO chat_partners (user_id, peer_id, last_message) VALUES (?, ?, ?)`,
       [userId, peerId, lastMessage || ""]

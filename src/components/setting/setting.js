@@ -24,19 +24,15 @@ const Setting = () => {
   const [profileImage, setProfileImage] = useState(null);
   const [profile, setProfile] = useState(user?.profile);
   const [name, setName] = useState(user?.name || "");
-  const [email, setEmail] = useState(user?.email || "");
   const [newName, setNewName] = useState(user?.name || "");
-  const [newEmail, setNewEmail] = useState(user?.email || "");
   const fileInputRef = useRef(null);
 
   const [isProfileError, setIsProfileError] = useState(false);
   const [isNameChanged, setIsNameChanged] = useState(false);
-  const [isEmailChanged, setIsEmailChanged] = useState(false);
   const [isProfileChanged, setIsProfileChanged] = useState(false);
 
   
   
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   const handleProfileChange = (e) => {
     const file = e.target.files[0];
@@ -69,28 +65,10 @@ const Setting = () => {
     setIsNameChanged(value !== name);
   };
 
-  const handleEmailChange = (e) => {
-    const value = e.target.value;
-    setNewEmail(value);
-    setIsEmailChanged(value !== email);
-  };
-
   const saveName = () => {
     setName(newName);
     setIsNameChanged(false);
     updateProfile("name", newName);
-  };
-
-  const saveEmail = async () => {
-    if (!newEmail) {
-      notifyError("Email required !");
-    } else if (!emailRegex.test(newEmail)) {
-      notifyWarning("Invalid email address !");
-    } else {
-      setEmail(newEmail);
-      setIsEmailChanged(false);
-      updateProfile("email", newEmail);
-    }
   };
 
   const updateProfile = async (field, value) => {
@@ -127,7 +105,7 @@ const Setting = () => {
 
   const logOut = () => {
     doLogOut();
-    navigate("/join");
+    navigate("/login");
   };
 
   return (
@@ -186,23 +164,13 @@ const Setting = () => {
           </button>
         </div>
         <div className="setting-input-box-wrapper">
-          <label className="setting-label">Email Address</label>
+          <label className="setting-label">Phone number</label>
           <input
             type="text"
-            value={newEmail}
-            onChange={handleEmailChange}
+            value={user?.phoneNumber || ""}
+            readOnly
             className="setting-input-box"
           />
-          <button
-            disabled={!isEmailChanged}
-            onClick={saveEmail}
-            style={{
-              background: isEmailChanged ? "#01a066" : "",
-              color: isEmailChanged ? "white" : "",
-            }}
-          >
-            Save Change
-          </button>
         </div>
         <div className="h-line"></div>
         <button className="msg-user-profile-logout-btn" onClick={logOut}>

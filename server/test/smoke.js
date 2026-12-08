@@ -10,14 +10,23 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
     try { if ((await fetch(B + "/health")).ok) break; } catch {}
     await new Promise((r) => setTimeout(r, 1000));
   }
-  const a = (await (await post("/users/auth/join", { name: "CI Alice", email: "alice@ci.test" })).json()).userData;
-  const b = (await (await post("/users/auth/join", { name: "CI Bob", email: "bob@ci.test" })).json()).userData;
-  assert(a && b && a.userId !== b.userId, "join creates users");
+  const login = async (phone, name) => {
+    const r = await (await post("/users/auth/request-otp", { phone })).json();
+    assert(r.otp && /^\d{6}$/.test(r.otp), "OTP shown in display mode");
+    const bad = await post("/users/auth/verify-otp", { phone, otp: "000000", name });
+    assert.strictEqual(bad.status, 400, "wrong OTP rejected");
+    const v = await (await post("/users/auth/verify-otp", { phone, otp: r.otp, name })).json();
+    assert(v.userData && v.userData.phoneNumber === phone, "verify-otp signs in");
+    return v.userData;
+  };
+  const a = await login("+919000000001", "CI Alice");
+  const b = await login("+919000000002", "CI Bob");
+  assert(a.userId !== b.userId, "two users");
 
-  const again = (await (await post("/users/auth/join", { name: "x", email: "ALICE@ci.test" })).json()).userData;
-  assert.strictEqual(again.userId, a.userId, "re-join returns same user");
+  const reuse = await post("/users/auth/verify-otp", { phone: "+919000000001", otp: "123456" });
+  assert.strictEqual(reuse.status, 400, "OTP cannot be reused");
 
-  assert((await (await post("/chatlists/add-chatlist", { userId: a.userId, chatPartnerEmail: "bob@ci.test" })).json()).success);
+  assert((await (await post("/chatlists/add-chatlist", { userId: a.userId, contact: "+91 90000 00002" })).json()).success, "add contact by phone");
   const list = await (await fetch(`${B}/users/chatlists/chat-list/${a.userId}`)).json();
   assert.strictEqual(list.userDetails[0].userDetail.userId, b.userId, "contact appears in chat list");
 

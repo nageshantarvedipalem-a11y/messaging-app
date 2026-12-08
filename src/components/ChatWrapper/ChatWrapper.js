@@ -45,7 +45,7 @@ const ChatWrapper = () => {
 
   useEffect(() => {
     if (!isAuthenticated) {
-      navigate("/join", { replace: true });
+      navigate("/login", { replace: true });
     }
   }, [user, isAuthenticated]);
 
@@ -74,7 +74,7 @@ const ChatWrapper = () => {
 
   const logOut = () => {
     doLogOut();
-    navigate("/join");
+    navigate("/login");
   };
   return (
     <div className="chat-wrapper">
@@ -195,18 +195,9 @@ const ChatWrapper = () => {
                 </div>
                 <div className="msg-user-email-wr">
                   <div className="msg-user-email-lbl-wr">
-                    <small>Email address</small>
-                    <button
-                      className="msg-user-profile-change-email-btn"
-                      onClick={() => {
-                        navigate("/setting");
-                        setIsProfileVisible(false);
-                      }}
-                    >
-                      Change
-                    </button>
+                    <small>Phone number</small>
                   </div>
-                  <span className="msg-user-profile-email">{user.email}</span>
+                  <span className="msg-user-profile-email">{user.phoneNumber || user.email}</span>
                 </div>
                 <div className="h-line"></div>
                 <button
