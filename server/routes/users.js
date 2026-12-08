@@ -92,11 +92,12 @@ router.post("/verify-otp", async (req, res) => {
     const [found] = await pool.query("SELECT * FROM users WHERE phone_number = ?", [phone]);
     if (found.length) return res.json({ success: true, userData: toUser(found[0]) });
 
-    if (!name) return res.status(400).json({ msg: "Name is required for new users" });
+    // New user: name is optional here; the app can ask for it on a profile step
+    const displayName = name || phone;
     const userId = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "user"}_${randomString(8)}`;
-    await pool.query("INSERT INTO users (user_id, name, phone_number) VALUES (?, ?, ?)", [userId, name, phone]);
+    await pool.query("INSERT INTO users (user_id, name, phone_number) VALUES (?, ?, ?)", [userId, displayName, phone]);
     const [created] = await pool.query("SELECT * FROM users WHERE user_id = ?", [userId]);
-    res.status(201).json({ success: true, userData: toUser(created[0]) });
+    res.status(201).json({ success: true, isNewUser: true, userData: toUser(created[0]) });
   } catch (err) {
     console.error("verify-otp error:", err);
     res.status(500).json({ msg: "Could not verify OTP" });

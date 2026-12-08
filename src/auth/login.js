@@ -1,22 +1,10 @@
-import { useEffect, useState } from "react";
-import PhoneLogin from "./phoneLogin";
+import useIsMobile from "../hooks/useIsMobile";
 import DesktopQrLogin from "./desktopQrLogin";
+import MobileLogin from "../mobile/MobileLogin";
 
-// Large screens with a mouse get the QR screen; phones/tablets get phone + OTP.
-const DESKTOP_QUERY = "(min-width: 900px) and (pointer: fine)";
-const isDesktop = () =>
-  typeof window !== "undefined" && window.matchMedia && window.matchMedia(DESKTOP_QUERY).matches;
-
+// Computers get the QR screen; phones/tablets get the mobile phone + OTP flow.
 function Login() {
-  const [desktop, setDesktop] = useState(isDesktop());
-  useEffect(() => {
-    const mq = window.matchMedia(DESKTOP_QUERY);
-    const onChange = () => setDesktop(mq.matches);
-    mq.addEventListener ? mq.addEventListener("change", onChange) : mq.addListener(onChange);
-    return () =>
-      mq.removeEventListener ? mq.removeEventListener("change", onChange) : mq.removeListener(onChange);
-  }, []);
-  return desktop ? <DesktopQrLogin /> : <PhoneLogin />;
+  return useIsMobile() ? <MobileLogin /> : <DesktopQrLogin />;
 }
 
 export default Login;

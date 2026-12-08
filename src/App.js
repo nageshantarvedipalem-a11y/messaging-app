@@ -13,12 +13,16 @@ import ScrollToTop from "./ScrollToTop";
 import ChatWrapper from "./components/ChatWrapper/ChatWrapper";
 import Loader from "./components/loader/loader";
 import Setting from "./components/setting/setting";
+import useIsMobile from "./hooks/useIsMobile";
+import MobileApp from "./mobile/MobileApp";
+import MobileSplash from "./mobile/MobileSplash";
 
 // toast
 import "react-toastify/dist/ReactToastify.css";
 import { ToastContainer } from "react-toastify";
 
 function App() {
+  const isMobile = useIsMobile();
   const [isAppLoading, setIsAppLoading] = useState(true);
 
   useEffect(() => {
@@ -31,7 +35,7 @@ function App() {
     <Router>
       <div className="App">
         {isAppLoading ? (
-          <Loader />
+          isMobile ? <MobileSplash /> : <Loader />
         ) : (
           <>
             <ScrollToTop />
@@ -39,11 +43,15 @@ function App() {
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/link" element={<LinkDevice />} />
-              <Route path="/" element={<ChatWrapper />}>
-                <Route path="/" element={<Chat />} />
-                <Route path="/call" element={<Call />} />
-                <Route path="/setting" element={<Setting />} />
-              </Route>
+              {isMobile ? (
+                <Route path="/*" element={<MobileApp />} />
+              ) : (
+                <Route path="/" element={<ChatWrapper />}>
+                  <Route path="/" element={<Chat />} />
+                  <Route path="/call" element={<Call />} />
+                  <Route path="/setting" element={<Setting />} />
+                </Route>
+              )}
             </Routes>
           </>
         )}
