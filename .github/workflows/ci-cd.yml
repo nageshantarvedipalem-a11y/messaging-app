@@ -101,7 +101,7 @@ jobs:
           path: build
       - name: Install lftp
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
-      - name: Upload to public_html (FTP, passive mode, with retries)
+      - name: Upload to the site root (FTP, passive mode, with retries)
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
@@ -115,7 +115,8 @@ jobs:
             set net:reconnect-interval-base 5;
             set net:timeout 30;
             ls;
-            mirror --reverse --verbose --parallel=2 build public_html;
+            mirror --reverse --verbose --parallel=2 build .;
+            rm -rf public_html;
             bye"
 
   verify:

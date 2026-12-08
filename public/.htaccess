@@ -1,3 +1,6 @@
+# Serve the React app instead of Hostinger's default Coming soon page
+DirectoryIndex index.html
+
 # Hostinger (Apache): send every route to index.html so React Router works on refresh
 <IfModule mod_rewrite.c>
   RewriteEngine On
