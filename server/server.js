@@ -198,8 +198,22 @@ io.on("connection", (socket) => {
   });
 });
 
-initDb()
-  .then(() => console.log("MySQL connected, tables ready"))
-  .catch((err) => console.error("MySQL connection error:", err.message));
+// Create tables; if the database isn't reachable yet, keep retrying
+// so the tables appear as soon as access works (no restart needed).
+let dbReady = false;
+function setupDb(attempt = 1) {
+  initDb()
+    .then(() => {
+      dbReady = true;
+      console.log("MySQL connected, tables ready");
+    })
+    .catch((err) => {
+      const wait = Math.min(60, attempt * 5);
+      console.error(`MySQL connection error: ${err.message} (retrying in ${wait}s)`);
+      setTimeout(() => setupDb(attempt + 1), wait * 1000).unref();
+    });
+}
+setupDb();
+app.get("/health/db", (req, res) => res.status(dbReady ? 200 : 503).json({ db: dbReady ? "ok" : "not ready" }));
 
 server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));
