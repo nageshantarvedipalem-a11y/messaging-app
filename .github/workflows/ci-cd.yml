@@ -32,6 +32,7 @@ jobs:
       - run: npm run build
         env:
           CI: false
+          GENERATE_SOURCEMAP: false
           REACT_APP_API_URL: ${{ env.API_URL }}
       - uses: actions/upload-artifact@v4
         with:
@@ -98,13 +99,24 @@ jobs:
         with:
           name: frontend-build
           path: build
-      - uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: ./build/
-          server-dir: ./public_html/
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+      - name: Upload to public_html (FTP, passive mode, with retries)
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          LFTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          HOST="${FTP_SERVER#ftp://}"
+          lftp --env-password -u "$FTP_USERNAME" "$HOST" -e "
+            set ftp:ssl-allow no;
+            set ftp:passive-mode yes;
+            set net:max-retries 5;
+            set net:reconnect-interval-base 5;
+            set net:timeout 30;
+            ls;
+            mirror --reverse --verbose --parallel=2 build public_html;
+            bye"
 
   verify:
     name: Verify live site and backend
