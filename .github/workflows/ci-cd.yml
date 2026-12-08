@@ -68,6 +68,8 @@ jobs:
         with:
           node-version: 20
       - run: npm install
+      - name: Use classic MySQL login for the test database
+        run: mysql -h 127.0.0.1 -uroot -proot -e "ALTER USER 'root'@'%' IDENTIFIED WITH mysql_native_password BY 'root';"
       - name: Start server
         run: node server.js > server.log 2>&1 &
       - name: Smoke test
