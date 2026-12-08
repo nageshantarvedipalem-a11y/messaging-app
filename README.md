@@ -44,7 +44,7 @@ Add these in GitHub → Settings → Secrets and variables → Actions:
 | `FTP_SERVER` | secret | your FTP host |
 | `FTP_USERNAME` | secret | your FTP username |
 | `FTP_PASSWORD` | secret | your FTP password |
-| `REACT_APP_API_URL` | variable | your Render URL, e.g. `https://messaging-app-api.onrender.com` |
+| `REACT_APP_API_URL` | variable | your Render URL, e.g. `https://messaging-app-api-g4ol.onrender.com` |
 
 ## Notes
 - Render's free plan sleeps when idle (first request takes ~30–50 s) and its disk is wiped on each deploy, so uploaded photos/files don't persist long-term.

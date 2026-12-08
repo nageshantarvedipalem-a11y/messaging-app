@@ -22,7 +22,7 @@ jobs:
       - run: npm run build
         env:
           CI: false
-          REACT_APP_API_URL: ${{ vars.REACT_APP_API_URL || 'https://messaging-app-api.onrender.com' }}
+          REACT_APP_API_URL: ${{ vars.REACT_APP_API_URL || 'https://messaging-app-api-g4ol.onrender.com' }}
       - uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: ${{ secrets.FTP_SERVER }}
