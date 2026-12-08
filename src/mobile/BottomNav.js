@@ -1,9 +1,12 @@
 import { NavLink } from "react-router-dom";
 import { IoChatbubbleEllipsesOutline, IoCallOutline, IoSettingsOutline } from "react-icons/io5";
 import { useChat } from "../contexts/ChatContext";
+import { useGroups } from "./GroupsContext";
 
 export default function BottomNav() {
-  const { totalUnseenMsgCount } = useChat();
+  const { totalUnseenMsgCount: direct } = useChat();
+  const { totalUnseen: inGroups } = useGroups();
+  const totalUnseenMsgCount = (direct || 0) + (inGroups || 0);
   const tab = ({ isActive }) => (isActive ? "m-tab active" : "m-tab");
   return (
     <nav className="m-bottomnav">

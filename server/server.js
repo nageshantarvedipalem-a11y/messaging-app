@@ -12,6 +12,7 @@ const { initDb, pool, toUser } = require("./db");
 const usersRouter = require("./routes/users");
 const { router: chatsRouter, saveMessage } = require("./routes/chats");
 const callsRouter = require("./routes/calls");
+const groups = require("./routes/groups");
 
 const PORT = process.env.PORT || 5000;
 const publicUrl = () =>
@@ -36,6 +37,7 @@ app.get("/health", (req, res) => res.json({ status: "ok" }));
 app.use("/users/auth", usersRouter);
 app.use("/", chatsRouter);
 app.use("/call", callsRouter);
+app.use("/groups", groups.router);
 
 // Chat file uploads
 const upload = multer({
@@ -63,6 +65,7 @@ const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET", "POST"] },
 });
+app.set("io", io);
 
 // ---- Desktop login by QR code ----
 // The desktop asks for a short-lived token and waits in a socket room.
@@ -113,6 +116,27 @@ io.on("connection", (socket) => {
       socket.to(data.receiverId).emit("messageReceived", saved);
     } catch (err) {
       console.error("Error saving message:", err);
+    }
+  });
+
+  // Group message: only members can post; delivered to every member's room
+  socket.on("groupMessage", async (data, reply) => {
+    const done = typeof reply === "function" ? reply : () => {};
+    try {
+      const { groupId, senderId } = data || {};
+      if (!groupId || !senderId || (!data.message && !data.fileUrl)) return done({ error: "Empty message" });
+      if (!(await groups.membership(groupId, senderId))) return done({ error: "You are not a member of this group." });
+      const saved = await groups.saveGroupMessage({
+        groupId,
+        senderId,
+        message: String(data.message || "").slice(0, 10000),
+        fileUrl: data.fileUrl,
+      });
+      await groups.emitToMembers(io, groupId, "groupMessageReceived", saved);
+      done({ ok: true, message: saved });
+    } catch (err) {
+      console.error("Error saving group message:", err);
+      done({ error: "Could not send" });
     }
   });
 

@@ -1,16 +1,23 @@
 import { useState } from "react";
 import { format, isToday, isYesterday, differenceInCalendarDays } from "date-fns";
 import { useNavigate } from "react-router-dom";
-import { IoArrowBack } from "react-icons/io5";
+import { IoArrowBack, IoPeople } from "react-icons/io5";
 
 const COLORS = ["#0e9f6e", "#3b82f6", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6", "#64748b"];
-const colorFor = (s = "") => COLORS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+export const colorFor = (s = "") => COLORS[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
 
-export function Avatar({ name, src, size = 48 }) {
+export function Avatar({ name, src, size = 48, group = false }) {
   const [broken, setBroken] = useState(false);
   const style = { width: size, height: size, minWidth: size, fontSize: size * 0.42 };
   if (src && !broken) {
     return <img className="m-avatar" style={style} src={src} alt="" onError={() => setBroken(true)} />;
+  }
+  if (group) {
+    return (
+      <div className="m-avatar m-avatar-letter m-avatar-group" style={style}>
+        <IoPeople size={size * 0.55} />
+      </div>
+    );
   }
   return (
     <div className="m-avatar m-avatar-letter" style={{ ...style, background: colorFor(name) }}>

@@ -86,6 +86,36 @@ const schema = [
     INDEX (caller_id),
     INDEX (receiver_id)
   ) CHARACTER SET utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS chat_groups (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    group_id VARCHAR(100) NOT NULL UNIQUE,
+    name VARCHAR(150) NOT NULL,
+    icon VARCHAR(500) DEFAULT '',
+    description VARCHAR(500) DEFAULT '',
+    created_by VARCHAR(100) NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    last_message TEXT NULL,
+    last_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3)
+  ) CHARACTER SET utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS group_members (
+    group_id VARCHAR(100) NOT NULL,
+    user_id VARCHAR(100) NOT NULL,
+    role ENUM('admin','member') DEFAULT 'member',
+    joined_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    last_read_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (group_id, user_id),
+    INDEX (user_id)
+  ) CHARACTER SET utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS group_messages (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    group_id VARCHAR(100) NOT NULL,
+    sender_id VARCHAR(100) NOT NULL,
+    message TEXT NULL,
+    file_url VARCHAR(500) NULL,
+    kind ENUM('text','system') DEFAULT 'text',
+    timestamp DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX (group_id, timestamp)
+  ) CHARACTER SET utf8mb4`,
 ];
 
 async function initDb() {

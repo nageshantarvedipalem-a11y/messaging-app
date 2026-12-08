@@ -39,6 +39,24 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const bl = await (await fetch(`${B}/users/auth/blocked-users/${a.userId}`)).json();
   assert.deepStrictEqual(bl.blockedUsers, [b.userId], "block works");
 
+  // Groups
+  const c = await login("+919000000003", "CI Carol");
+  const g = await (await post("/groups/create", { userId: a.userId, name: "CI Team", memberIds: [b.userId] })).json();
+  assert(g.group && g.group.members.length === 2, "group created with 2 members");
+  const gid = g.group.groupId;
+  const gl = await (await fetch(`${B}/groups/list/${b.userId}`)).json();
+  assert.strictEqual(gl.groups[0].groupId, gid, "member sees the group");
+  const denied = await post(`/groups/${gid}/members`, { userId: b.userId, memberIds: [c.userId] });
+  assert.strictEqual(denied.status, 403, "only admins add members");
+  await post(`/groups/${gid}/members`, { userId: a.userId, memberIds: [c.userId] });
+  const gm = await (await fetch(`${B}/groups/${gid}/messages?userId=${c.userId}`)).json();
+  assert(gm.messages.some((m) => m.kind === "system" && m.message.includes("added")), "new member sees the 'added' note");
+  const outsider = await fetch(`${B}/groups/${gid}/messages?userId=nobody`);
+  assert.strictEqual(outsider.status, 403, "non-members can't read");
+  await fetch(`${B}/groups/${gid}/members/${a.userId}?userId=${a.userId}`, { method: "DELETE" });
+  const info = await (await fetch(`${B}/groups/${gid}?userId=${b.userId}`)).json();
+  assert(info.group.members.some((m) => m.role === "admin"), "an admin remains after the admin leaves");
+
   console.log("Smoke test passed");
   process.exit(0);
 })().catch((e) => { console.error("Smoke test failed:", e.message); process.exit(1); });

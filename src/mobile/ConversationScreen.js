@@ -1,40 +1,16 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  IoArrowBack, IoVideocam, IoCall, IoEllipsisVertical, IoAttach, IoCamera,
-  IoSend, IoCheckmark, IoCheckmarkDone, IoClose, IoDocumentText, IoTrashOutline,
+  IoArrowBack, IoVideocam, IoCall, IoEllipsisVertical, IoCheckmark, IoCheckmarkDone, IoTrashOutline,
 } from "react-icons/io5";
-import { API_URL } from "../config";
 import { useChat } from "../contexts/ChatContext";
 import { useCall } from "../contexts/CallContext";
-import { useToast } from "../contexts/ToastContext";
-import { Avatar, bubbleTime, dayLabel, fileKind } from "./common";
-
-const MAX_FILE = 30 * 1024 * 1024;
-
-function Attachment({ url }) {
-  const kind = fileKind(url);
-  if (kind === "image")
-    return (
-      <a href={url} target="_blank" rel="noreferrer">
-        <img className="m-bubble-media" src={url} alt="" />
-      </a>
-    );
-  if (kind === "video") return <video className="m-bubble-media" src={url} controls />;
-  if (kind === "audio") return <audio src={url} controls />;
-  const name = decodeURIComponent(url.split("/").pop() || "file").replace(/^\d+-/, "");
-  return (
-    <a className="m-bubble-file" href={url} target="_blank" rel="noreferrer">
-      <IoDocumentText size={28} />
-      <span>{name}</span>
-    </a>
-  );
-}
+import { Avatar, bubbleTime, dayLabel } from "./common";
+import Composer, { Attachment } from "./Composer";
 
 export default function ConversationScreen() {
   const { peerId } = useParams();
   const navigate = useNavigate();
-  const { notifyWarning, notifyError } = useToast();
   const {
     chatList, messages, sendMessage, fetchChatMessages, fetchChatsLists, markMessagesAsSeen,
     setSelectedChatUserId, setSelectedUser, chatId, currentUserId, activeUsers,
@@ -42,15 +18,9 @@ export default function ConversationScreen() {
   } = useChat();
   const { initiateCall } = useCall();
 
-  const [text, setText] = useState("");
-  const [file, setFile] = useState(null);
-  const [preview, setPreview] = useState("");
-  const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState(false);
   const [activeMsg, setActiveMsg] = useState(null);
   const listRef = useRef(null);
-  const fileRef = useRef(null);
-  const camRef = useRef(null);
   const menuRef = useRef(null);
 
   const peer = useMemo(() => {
@@ -77,7 +47,7 @@ export default function ConversationScreen() {
 
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [messages, preview]);
+  }, [messages]);
 
   useEffect(() => {
     const close = (e) => menuRef.current && !menuRef.current.contains(e.target) && setMenu(false);
@@ -85,44 +55,9 @@ export default function ConversationScreen() {
     return () => document.removeEventListener("mousedown", close);
   }, []);
 
-  const pickFile = (e) => {
-    const f = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (!f) return;
-    if (f.size > MAX_FILE) return notifyWarning("File is larger than 30 MB.");
-    setFile(f);
-    setPreview(URL.createObjectURL(f));
-  };
-
-  const clearFile = () => {
-    setFile(null);
-    setPreview("");
-  };
-
-  const upload = async () => {
-    const form = new FormData();
-    form.append("senderId", currentUserId);
-    form.append("file", file);
-    const res = await fetch(`${API_URL}/upload-file`, { method: "POST", body: form });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || "Upload failed");
-    return data.fileUrl;
-  };
-
-  const send = async () => {
-    if (sending || (!text.trim() && !file)) return;
-    setSending(true);
-    try {
-      const fileUrl = file ? await upload() : "";
-      await sendMessage(peerId, text.trim(), fileUrl);
-      setText("");
-      clearFile();
-      fetchChatsLists();
-    } catch (err) {
-      notifyError(err.message);
-    } finally {
-      setSending(false);
-    }
+  const send = async (text, fileUrl) => {
+    await sendMessage(peerId, text, fileUrl);
+    fetchChatsLists();
   };
 
   const call = (type) => peer && initiateCall({ userId: peer.userId, name: peer.name, profile: peer.profile }, type);
@@ -229,21 +164,6 @@ export default function ConversationScreen() {
         })}
       </main>
 
-      {preview && (
-        <div className="m-preview">
-          {file && file.type.startsWith("image/") ? (
-            <img src={preview} alt="" />
-          ) : (
-            <div className="m-preview-file">
-              <IoDocumentText size={24} /> {file && file.name}
-            </div>
-          )}
-          <button className="m-icon-btn dark" aria-label="Remove file" onClick={clearFile}>
-            <IoClose size={22} />
-          </button>
-        </div>
-      )}
-
       {blocked ? (
         <div className="m-blocked">
           {isBlockedMe ? (
@@ -258,34 +178,7 @@ export default function ConversationScreen() {
           )}
         </div>
       ) : (
-        <footer className="m-composer">
-          <div className="m-composer-box">
-            <input
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && send()}
-              placeholder="Message"
-            />
-            <button className="m-icon-btn dark" aria-label="Attach file" onClick={() => fileRef.current.click()}>
-              <IoAttach size={22} />
-            </button>
-            {!text && (
-              <button className="m-icon-btn dark" aria-label="Camera" onClick={() => camRef.current.click()}>
-                <IoCamera size={22} />
-              </button>
-            )}
-          </div>
-          <button
-            className="m-send"
-            aria-label="Send"
-            disabled={sending || (!text.trim() && !file)}
-            onClick={send}
-          >
-            <IoSend size={20} />
-          </button>
-          <input ref={fileRef} type="file" hidden onChange={pickFile} />
-          <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={pickFile} />
-        </footer>
+        <Composer senderId={currentUserId} onSend={send} />
       )}
     </div>
   );

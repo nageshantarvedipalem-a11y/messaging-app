@@ -6,11 +6,13 @@ import { useChat } from "../contexts/ChatContext";
 import { APP_NAME } from "../config";
 import { Avatar, listTime, TopBar } from "./common";
 import BottomNav from "./BottomNav";
+import { useGroups } from "./GroupsContext";
 
 export default function ChatsScreen() {
   const navigate = useNavigate();
   const { logOut } = useAuth();
   const { chatList, fetchChatsLists, currentUserId, activeUsers, isChatListLoading } = useChat();
+  const { groups } = useGroups();
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState(false);
@@ -27,17 +29,36 @@ export default function ChatsScreen() {
     return () => document.removeEventListener("mousedown", close);
   }, []);
 
+  // One list: direct chats and groups, newest activity first
   const rows = useMemo(() => {
-    const list = (chatList || []).filter((c) => c.userDetail);
+    const direct = (chatList || [])
+      .filter((c) => c.userDetail)
+      .map((c) => ({
+        key: c.chatPartner.peerId,
+        to: `/chat/${c.chatPartner.peerId}`,
+        name: c.userDetail.name,
+        phone: c.userDetail.phoneNumber || "",
+        src: c.userDetail.profile,
+        online: activeUsers.includes(c.chatPartner.peerId),
+        last: c.chatPartner.lastMessage || "",
+        time: c.chatPartner.timestamp,
+        unread: c.unseenMessagesCount,
+      }));
+    const grouped = (groups || []).map((g) => ({
+      key: g.groupId,
+      to: `/group/${g.groupId}`,
+      name: g.name,
+      phone: "",
+      src: g.icon,
+      group: true,
+      last: g.lastMessage,
+      time: g.timestamp,
+      unread: g.unseen,
+    }));
+    const all = [...direct, ...grouped].sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
     const q = query.trim().toLowerCase();
-    return q
-      ? list.filter(
-          (c) =>
-            c.userDetail.name.toLowerCase().includes(q) ||
-            (c.userDetail.phoneNumber || "").includes(q)
-        )
-      : list;
-  }, [chatList, query]);
+    return q ? all.filter((r) => r.name.toLowerCase().includes(q) || r.phone.includes(q)) : all;
+  }, [chatList, groups, activeUsers, query]);
 
   return (
     <div className="m-screen">
@@ -72,6 +93,7 @@ export default function ChatsScreen() {
             {menu && (
               <div className="m-menu">
                 <button onClick={() => navigate("/contacts")}>New chat</button>
+                <button onClick={() => navigate("/group/new")}>New group</button>
                 <button onClick={() => navigate("/setting")}>Settings</button>
                 <button
                   onClick={() => {
@@ -102,28 +124,25 @@ export default function ChatsScreen() {
           </div>
         ) : (
           <ul className="m-list">
-            {rows.map(({ chatPartner, userDetail, unseenMessagesCount }) => {
-              const last = chatPartner.lastMessage || "";
-              const isFile = last.includes("📎");
+            {rows.map((r) => {
+              const isFile = r.last.includes("📎");
               return (
-                <li key={chatPartner.peerId} onClick={() => navigate(`/chat/${chatPartner.peerId}`)}>
+                <li key={r.key} onClick={() => navigate(r.to)}>
                   <div className="m-avatar-wrap">
-                    <Avatar name={userDetail.name} src={userDetail.profile} />
-                    {activeUsers.includes(chatPartner.peerId) && <span className="m-online-dot" />}
+                    <Avatar name={r.name} src={r.src} group={r.group} />
+                    {r.online && <span className="m-online-dot" />}
                   </div>
                   <div className="m-row-main">
                     <div className="m-row-top">
-                      <span className="m-row-name">{userDetail.name}</span>
-                      <span className={`m-row-time ${unseenMessagesCount ? "unread" : ""}`}>
-                        {listTime(chatPartner.timestamp)}
-                      </span>
+                      <span className="m-row-name">{r.name}</span>
+                      <span className={`m-row-time ${r.unread ? "unread" : ""}`}>{listTime(r.time)}</span>
                     </div>
                     <div className="m-row-bottom">
                       <span className="m-row-sub">
                         {isFile && <IoImageOutline size={15} />}
-                        {last || "Tap to chat"}
+                        {r.last || (r.group ? "Group created" : "Tap to chat")}
                       </span>
-                      {unseenMessagesCount > 0 && <b className="m-badge">{unseenMessagesCount}</b>}
+                      {r.unread > 0 && <b className="m-badge">{r.unread}</b>}
                     </div>
                   </div>
                 </li>

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { IoPersonAdd, IoSearch, IoClose, IoShareSocial, IoCall, IoVideocam } from "react-icons/io5";
+import { IoPeople, IoPersonAdd, IoSearch, IoClose, IoShareSocial, IoCall, IoVideocam } from "react-icons/io5";
 import { API_URL, APP_NAME } from "../config";
 import { useAuth } from "../contexts/AuthContext";
 import { useChat } from "../contexts/ChatContext";
@@ -97,6 +97,14 @@ export default function ContactsScreen() {
 
       <main className="m-content">
         <ul className="m-list m-actions">
+          {!forCall && (
+            <li onClick={() => navigate("/group/new", { replace: true })}>
+              <span className="m-action-icon">
+                <IoPeople size={20} />
+              </span>
+              <span className="m-row-name">New group</span>
+            </li>
+          )}
           <li onClick={() => setSheet(true)}>
             <span className="m-action-icon">
               <IoPersonAdd size={20} />
