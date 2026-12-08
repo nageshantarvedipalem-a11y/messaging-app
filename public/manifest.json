@@ -1,0 +1,9 @@
+{
+  "short_name": "Messaging",
+  "name": "Messaging App",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }],
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#0e9f6e",
+  "background_color": "#ffffff"
+}

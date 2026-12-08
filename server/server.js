@@ -1,0 +1,142 @@
+const express = require("express");
+const http = require("http");
+const path = require("path");
+const fs = require("fs");
+const cors = require("cors");
+const multer = require("multer");
+const { Server } = require("socket.io");
+require("dotenv").config();
+
+const { initDb } = require("./db");
+const usersRouter = require("./routes/users");
+const { router: chatsRouter, saveMessage } = require("./routes/chats");
+const callsRouter = require("./routes/calls");
+
+const PORT = process.env.PORT || 5000;
+const publicUrl = () =>
+  process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`;
+
+// CLIENT_URL can be a comma-separated list; "*" (default) allows any origin
+const allowedOrigins = (process.env.CLIENT_URL || "*").split(",").map((s) => s.trim());
+const corsOrigin = allowedOrigins.includes("*") ? "*" : allowedOrigins;
+
+const app = express();
+app.use(cors({ origin: corsOrigin }));
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+const uploadsDir = path.join(__dirname, "uploads");
+app.use("/chat", express.static(path.join(uploadsDir, "chat")));
+app.use("/profiles", express.static(path.join(uploadsDir, "profiles")));
+
+app.get("/", (req, res) => res.json({ status: "ok", app: "Messaging App API" }));
+app.get("/health", (req, res) => res.json({ status: "ok" }));
+
+app.use("/users/auth", usersRouter);
+app.use("/", chatsRouter);
+app.use("/call", callsRouter);
+
+// Chat file uploads
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
+      const safeId = String(req.body.senderId || "unknown").replace(/[^a-zA-Z0-9_-]/g, "");
+      const dir = path.join(uploadsDir, "chat", safeId);
+      fs.mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    },
+    filename: (req, file, cb) =>
+      cb(null, `${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_")}`),
+  }),
+  limits: { fileSize: 25 * 1024 * 1024 },
+});
+
+app.post("/upload-file", upload.single("file"), (req, res) => {
+  if (!req.file) return res.status(400).json({ message: "File upload failed" });
+  const safeId = String(req.body.senderId || "unknown").replace(/[^a-zA-Z0-9_-]/g, "");
+  const fileUrl = `${publicUrl()}/chat/${safeId}/${req.file.filename}`;
+  res.json({ message: "File uploaded successfully", fileUrl });
+});
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: corsOrigin, methods: ["GET", "POST"] },
+});
+
+const activeUsers = new Set();
+const userSocketMap = new Map();
+const activeCalls = new Map();
+
+io.on("connection", (socket) => {
+  socket.on("privateMessage", async (data) => {
+    try {
+      const saved = await saveMessage(data);
+      socket.emit("messageReceived", saved);
+      socket.to(data.receiverId).emit("messageReceived", saved);
+    } catch (err) {
+      console.error("Error saving message:", err);
+    }
+  });
+
+  socket.on("sendNotification", ({ selectedChatUserId, name }) => {
+    io.to(selectedChatUserId).emit("receiveNotification", name);
+  });
+
+  socket.on("blocked", ({ selectedChatUserId }) => {
+    socket.to(selectedChatUserId).emit("notifyBlocked");
+  });
+
+  socket.on("activeUser", (userId) => {
+    userSocketMap.set(socket.id, userId);
+    activeUsers.add(userId);
+    io.emit("updateActiveUsers", Array.from(activeUsers));
+  });
+
+  socket.on("joinChat", (userId) => socket.join(userId));
+
+  socket.on("call-user", ({ from, to, name, profile, callType, rName, rProfile }) => {
+    if (!from || !to) return;
+    activeCalls.set(from, to);
+    io.to(to).emit("call-invitation", { from, name, profile, callType });
+    io.to(from).emit("recipientUser-details", { userId: to, name: rName, profile: rProfile, callType });
+  });
+
+  socket.on("call-rejected", ({ from }) => {
+    io.to(from).emit("call-rejected", { message: "Call was rejected" });
+  });
+  socket.on("call-accepted", ({ from }) => io.to(from).emit("call-accepted"));
+  socket.on("video-status", ({ to, status }) => io.to(to).emit("video-status", { status }));
+  socket.on("audio-status", ({ to, status }) => io.to(to).emit("audio-status", { status }));
+
+  socket.on("call-ended", ({ from, to }) => {
+    if (!from || !to) return;
+    io.to(from).emit("call-ended", { from, to });
+    io.to(to).emit("call-ended", { from, to });
+    activeCalls.delete(from);
+  });
+
+  socket.on("call-not-answered", ({ to }) => {
+    if (to) io.to(to).emit("call-not-answered", { message: "The call was not answered." });
+  });
+
+  socket.on("disconnect", () => {
+    const userId = userSocketMap.get(socket.id);
+    if (!userId) return;
+    userSocketMap.delete(socket.id);
+    if (![...userSocketMap.values()].includes(userId)) activeUsers.delete(userId);
+    io.emit("updateActiveUsers", Array.from(activeUsers));
+    for (const [caller, recipient] of activeCalls.entries()) {
+      if (caller === userId || recipient === userId) {
+        io.to(caller).emit("call-ended");
+        io.to(recipient).emit("call-ended");
+        activeCalls.delete(caller);
+      }
+    }
+  });
+});
+
+initDb()
+  .then(() => console.log("MySQL connected, tables ready"))
+  .catch((err) => console.error("MySQL connection error:", err.message));
+
+server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));

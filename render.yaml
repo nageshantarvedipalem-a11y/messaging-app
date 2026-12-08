@@ -1,0 +1,25 @@
+# Render Blueprint: New > Blueprint > pick this repo.
+services:
+  - type: web
+    name: messaging-app-api
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_NAME
+        value: u356539949_messaging
+      - key: DB_USER
+        value: u356539949_messaging
+      - key: DB_PASSWORD
+        sync: false
+      - key: CLIENT_URL
+        value: https://steady-green-dove-24.hostingersite.com

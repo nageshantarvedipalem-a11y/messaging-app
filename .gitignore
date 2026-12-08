@@ -1,0 +1,22 @@
+# dependencies
+node_modules/
+
+# builds
+/build
+
+# secrets / local env (never commit real passwords)
+.env
+.env.local
+.env.*.local
+server/.env
+
+# user uploads (created at runtime)
+server/uploads/**
+!server/uploads/chat/.gitkeep
+!server/uploads/profiles/.gitkeep
+
+# misc
+.DS_Store
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
