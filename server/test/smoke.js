@@ -57,6 +57,24 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const info = await (await fetch(`${B}/groups/${gid}?userId=${b.userId}`)).json();
   assert(info.group.members.some((m) => m.role === "admin"), "an admin remains after the admin leaves");
 
+  // Search by number without the country code uses the searcher's own (+91)
+  const lk = await (await fetch(`${B}/users/lookup?phone=${encodeURIComponent("90000 00002")}&userId=${a.userId}`)).json();
+  assert(lk.users && lk.users[0].userId === b.userId, "lookup without +91 finds the user");
+  const lk0 = await (await fetch(`${B}/users/lookup?phone=${encodeURIComponent("09000000002")}&userId=${a.userId}`)).json();
+  assert(lk0.users && lk0.users[0].userId === b.userId, "lookup with leading 0 finds the user");
+  const miss = await fetch(`${B}/users/lookup?phone=9111111111&userId=${a.userId}`);
+  assert.strictEqual(miss.status, 404, "unknown number -> 404");
+
+  // E2E public keys: store public key, refuse private key material
+  const jwk = JSON.stringify({ kty: "EC", crv: "P-256", x: "x", y: "y" });
+  assert((await (await post("/users/auth/keys", { userId: a.userId, keyId: "testkey0001", publicKey: jwk })).json()).success, "public key stored");
+  const cur = await (await fetch(`${B}/users/keys/current/${a.userId}`)).json();
+  assert.strictEqual(cur.keyId, "testkey0001", "current key returned");
+  const priv = await post("/users/auth/keys", { userId: a.userId, keyId: "testkey0002", publicKey: JSON.stringify({ kty: "EC", crv: "P-256", d: "secret" }) });
+  assert.strictEqual(priv.status, 400, "private key rejected");
+  const ice = await (await fetch(`${B}/ice-servers`)).json();
+  assert(Array.isArray(ice.iceServers) && ice.iceServers.length, "ice servers listed");
+
   console.log("Smoke test passed");
   process.exit(0);
 })().catch((e) => { console.error("Smoke test failed:", e.message); process.exit(1); });

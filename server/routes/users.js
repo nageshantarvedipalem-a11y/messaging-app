@@ -104,6 +104,29 @@ router.post("/verify-otp", async (req, res) => {
   }
 });
 
+// ---- End-to-end encryption public keys ----
+// Only public keys are stored. Private keys never leave the user's device.
+router.post("/keys", async (req, res) => {
+  const { userId, keyId, publicKey } = req.body || {};
+  if (!userId || !/^[A-Za-z0-9_-]{8,32}$/.test(keyId || "") || !publicKey || publicKey.length > 2000) {
+    return res.status(400).json({ msg: "Invalid key" });
+  }
+  try {
+    const jwk = JSON.parse(publicKey);
+    if (jwk.kty !== "EC" || jwk.crv !== "P-256" || jwk.d) return res.status(400).json({ msg: "Invalid key" });
+    const [u] = await pool.query("SELECT id FROM users WHERE user_id = ?", [userId]);
+    if (!u.length) return res.status(404).json({ msg: "User not found" });
+    const [existing] = await pool.query("SELECT user_id FROM user_keys WHERE key_id = ?", [keyId]);
+    if (existing.length && existing[0].user_id !== userId) return res.status(409).json({ msg: "Key id in use" });
+    if (!existing.length) {
+      await pool.query("INSERT INTO user_keys (key_id, user_id, public_key) VALUES (?, ?, ?)", [keyId, userId, publicKey]);
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ msg: "Invalid key" });
+  }
+});
+
 router.patch("/update-user", upload.single("profileImage"), async (req, res) => {
   const { userId, name, email } = req.body;
   if (!userId) return res.status(404).json({ message: "UserId not found" });
@@ -168,5 +191,22 @@ router.get("/blocked-users/:userId", async (req, res) => {
   }
 });
 
+// Public key lookups (mounted at /users/keys in server.js)
+const keysRouter = express.Router();
+keysRouter.get("/current/:userId", async (req, res) => {
+  const [rows] = await pool.query(
+    "SELECT key_id, public_key FROM user_keys WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+    [req.params.userId]
+  );
+  if (!rows.length) return res.status(404).json({ msg: "No key yet" });
+  res.json({ keyId: rows[0].key_id, publicKey: rows[0].public_key });
+});
+keysRouter.get("/id/:keyId", async (req, res) => {
+  const [rows] = await pool.query("SELECT user_id, public_key FROM user_keys WHERE key_id = ?", [req.params.keyId]);
+  if (!rows.length) return res.status(404).json({ msg: "Unknown key" });
+  res.json({ userId: rows[0].user_id, publicKey: rows[0].public_key });
+});
+
 module.exports = router;
+module.exports.keysRouter = keysRouter;
 module.exports.normalizePhone = normalizePhone;

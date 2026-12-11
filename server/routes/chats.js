@@ -1,6 +1,5 @@
 const express = require("express");
 const { pool, toUser, toMessage, getChat } = require("../db");
-const { normalizePhone } = require("./users");
 
 const router = express.Router();
 
@@ -30,6 +29,59 @@ async function saveMessage({ senderId, receiverId, message, fileUrl, productUrl 
   return toMessage(rows[0]);
 }
 
+// Possible stored forms of a number someone typed. If they left out the
+// country code, use the searching user's own country code (e.g. +91).
+async function phoneCandidates(input, callerUserId) {
+  const raw = String(input || "").trim();
+  let digits = raw.replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2); // 00 91 ... -> 91 ...
+  if (digits.length < 6 || digits.length > 15) return [];
+  const out = new Set();
+  if (raw.startsWith("+") || raw.startsWith("00")) {
+    out.add("+" + digits);
+    return [...out];
+  }
+  const national = digits.replace(/^0+/, ""); // 098765... -> 98765...
+  let cc = "";
+  if (callerUserId) {
+    const [me] = await pool.query("SELECT phone_number FROM users WHERE user_id = ?", [callerUserId]);
+    const myPhone = me.length ? me[0].phone_number || "" : "";
+    // Country code = caller's number minus its last 10 digits (works for +91, +1, +44 ...)
+    if (/^\+\d{11,15}$/.test(myPhone)) cc = myPhone.slice(1, myPhone.length - 10);
+  }
+  if (cc) out.add("+" + cc + national);
+  out.add("+" + digits); // typed with country code but no "+"
+  return [...out];
+}
+
+async function findUserByContact(contact, callerUserId) {
+  if (contact.includes("@")) {
+    const [rows] = await pool.query("SELECT * FROM users WHERE email = ?", [contact.toLowerCase()]);
+    return { rows };
+  }
+  const candidates = await phoneCandidates(contact, callerUserId);
+  if (!candidates.length) return { invalid: true, rows: [] };
+  const [rows] = await pool.query("SELECT * FROM users WHERE phone_number IN (?)", [candidates]);
+  // Prefer the caller's-country match when two forms both exist
+  rows.sort((x, y) => candidates.indexOf(x.phone_number) - candidates.indexOf(y.phone_number));
+  return { rows };
+}
+
+// Look up a registered user by phone number (for search)
+router.get("/users/lookup", async (req, res) => {
+  const { phone, userId } = req.query;
+  try {
+    const { rows, invalid } = await findUserByContact(String(phone || ""), userId);
+    if (invalid) return res.status(400).json({ error: "Enter a valid phone number." });
+    const found = rows.filter((r) => r.user_id !== userId).map(toUser);
+    if (!found.length) return res.status(404).json({ error: "This number isn't on the app yet." });
+    res.json({ users: found });
+  } catch (err) {
+    console.error("lookup error:", err);
+    res.status(500).json({ error: "Internal server error." });
+  }
+});
+
 // Add a contact by phone number (email also accepted)
 router.post("/chatlists/add-chatlist", async (req, res) => {
   const { userId, lastMessage } = req.body;
@@ -38,22 +90,16 @@ router.post("/chatlists/add-chatlist", async (req, res) => {
     return res.status(400).json({ error: "userId and a phone number are required." });
   }
   try {
-    let rows;
-    if (contact.includes("@")) {
-      [rows] = await pool.query("SELECT * FROM users WHERE email = ?", [contact.toLowerCase()]);
-    } else {
-      const phone = normalizePhone(contact);
-      if (!phone) return res.status(400).json({ error: "Enter a valid phone number with country code." });
-      [rows] = await pool.query("SELECT * FROM users WHERE phone_number = ?", [phone]);
-    }
-    if (!rows.length) return res.status(404).json({ error: "No user with that number yet. Send them an invite link." });
+    const { rows, invalid } = await findUserByContact(contact, userId);
+    if (invalid) return res.status(400).json({ error: "Enter a valid phone number." });
+    if (!rows.length) return res.status(404).json({ error: "This number isn't on the app yet. Send them an invite link." });
     const peerId = rows[0].user_id;
     if (peerId === userId) return res.status(400).json({ error: "That's your own number." });
     await pool.query(
       `INSERT IGNORE INTO chat_partners (user_id, peer_id, last_message) VALUES (?, ?, ?)`,
       [userId, peerId, lastMessage || ""]
     );
-    res.json({ success: true });
+    res.json({ success: true, user: toUser(rows[0]) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Internal server error." });

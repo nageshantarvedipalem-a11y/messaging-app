@@ -7,6 +7,7 @@ import logo from "../assets/logo/logo.svg";
 import { API_URL, APP_NAME } from "../config";
 import { useAuth } from "../contexts/AuthContext";
 import PhoneLogin from "./phoneLogin";
+import { createLinkKey, unwrapIdentity, e2eSupported } from "../services/e2e";
 import "./desktopQrLogin.css";
 
 function DesktopQrLogin() {
@@ -19,13 +20,20 @@ function DesktopQrLogin() {
   const socketRef = useRef(null);
   const timerRef = useRef(null);
   const rememberRef = useRef(remember);
+  const linkKeyRef = useRef(null); // one-time key so the phone can send our encryption key
+  const [linkParam, setLinkParam] = useState("");
   rememberRef.current = remember;
 
   useEffect(() => {
     if (isAuthenticated) navigate("/", { replace: true });
   }, [isAuthenticated, navigate]);
 
-  const requestToken = useCallback(() => {
+  const requestToken = useCallback(async () => {
+    if (e2eSupported()) {
+      const lk = await createLinkKey();
+      linkKeyRef.current = lk.privateKey;
+      setLinkParam(lk.publicParam);
+    }
     const s = socketRef.current;
     if (!s) return;
     setExpired(false);
@@ -42,7 +50,9 @@ function DesktopQrLogin() {
     const s = io(API_URL);
     socketRef.current = s;
     s.on("connect", requestToken);
-    s.on("link:approved", ({ userData }) => {
+    s.on("link:approved", async ({ userData, keyBundle }) => {
+      // Keep the phone's encryption key so old and new messages can be read here
+      if (keyBundle) await unwrapIdentity(keyBundle, linkKeyRef.current, userData.userId);
       clearTimeout(timerRef.current);
       signIn(userData, rememberRef.current);
     });
@@ -53,7 +63,9 @@ function DesktopQrLogin() {
     };
   }, [mode, requestToken, signIn]);
 
-  const linkUrl = token ? `${window.location.origin}/link?token=${token}` : "";
+  const linkUrl = token
+    ? `${window.location.origin}/link?token=${token}${linkParam ? `&k=${linkParam}` : ""}`
+    : "";
 
   return (
     <div className="dq-page">

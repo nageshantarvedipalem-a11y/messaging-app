@@ -12,6 +12,11 @@ import axios from "axios";
 //imports contexts
 import { useToast } from "./ToastContext";
 import { useAuth } from "./AuthContext";
+import { ensureIdentity, encryptFor, decryptText, e2eSupported } from "../services/e2e";
+
+// Decrypt the text of a list of messages (non-encrypted text passes through)
+const decryptAll = (list) =>
+  Promise.all((list || []).map(async (m) => (m && m.message ? { ...m, message: await decryptText(m.message) } : m)));
 
 //socket
 const chatContext = createContext(null);
@@ -54,28 +59,51 @@ const ChatContext = ({ children }) => {
   const [isChatListLoading, setIsChatListLoading] = useState(true);
   const [isMessageSent, setIsMessageSent] = useState(false);
 
+  // Text is end-to-end encrypted before it leaves this device
   const sendMessage = async (peerId, message, fileUrl, productUrl) => {
-    if (socket) {
-      socket.emit("privateMessage", {
-        senderId: user.userId,
-        receiverId: peerId,
-        message,
-        fileUrl,
-        productUrl,
-      });
+    if (!socket) return false;
+    let body = message;
+    if (message && String(message).trim()) {
+      if (!e2eSupported()) {
+        notifyError("This browser can't encrypt messages. Please update it.");
+        return false;
+      }
+      try {
+        await ensureIdentity(user.userId);
+        body = await encryptFor(peerId, String(message));
+      } catch (err) {
+        notifyError(err.message || "Could not encrypt the message");
+        return false;
+      }
     }
+    socket.emit("privateMessage", {
+      senderId: user.userId,
+      receiverId: peerId,
+      message: body,
+      fileUrl,
+      productUrl,
+    });
+    return true;
   };
 
   const fetchChatsLists = async () => {
     if (user.userId) {
       try {
+        await ensureIdentity(user.userId).catch(() => {});
         const response = await fetch(
           `${API_URL}/users/chatlists/chat-list/${user.userId}`
         );
         const data = await response.json();
 
+        const list = await Promise.all(
+          (data.userDetails || []).map(async (c) =>
+            c.chatPartner && c.chatPartner.lastMessage
+              ? { ...c, chatPartner: { ...c.chatPartner, lastMessage: await decryptText(c.chatPartner.lastMessage) } }
+              : c
+          )
+        );
         setIsChatListLoading(false);
-        setChatList(data.userDetails);
+        setChatList(list);
         setTotalUnseenMsgCount(data.totalUnseenCount);
       } catch (err) {
         notifyError("Error fetching chats:" + err);
@@ -122,8 +150,9 @@ const ChatContext = ({ children }) => {
         if (!response.ok) throw new Error("Failed to fetch messages");
 
         const chat = await response.json();
+        await ensureIdentity(user.userId).catch(() => {});
         setChatId(chat.chat ? chat.chat._id : null);
-        setMessages(chat.messages || []);
+        setMessages(await decryptAll(chat.messages));
       } catch (err) {
         // notifyError('Error fetching chats:' + err)
         setMessages([]);
@@ -274,6 +303,11 @@ const ChatContext = ({ children }) => {
   };
 
   //useEffects
+  // Create/load this user's encryption keys after login
+  useEffect(() => {
+    if (isAuthenticated && user && user.userId) ensureIdentity(user.userId).catch(() => {});
+  }, [isAuthenticated, user && user.userId]);
+
   useEffect(() => {
     if (!socket) return console.log("error in socket");
     const notifyBlockedUser = async () => {
@@ -340,14 +374,16 @@ const ChatContext = ({ children }) => {
       return;
     }
 
-    const handleMessageReceived = ({
+    const handleMessageReceived = async ({
       senderId,
       receiverId,
-      message,
+      message: rawMessage,
       fileUrl,
       productUrl,
       timestamp,
     }) => {
+      if (user && user.userId) await ensureIdentity(user.userId).catch(() => {});
+      const message = rawMessage ? await decryptText(rawMessage) : rawMessage;
       fetchChatsLists();
       const isCurrentChat =
         (currentUserId === receiverId && selectedChatUserId === senderId) ||

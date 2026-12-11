@@ -35,6 +35,7 @@ app.get("/", (req, res) => res.json({ status: "ok", app: "Messaging App API" }))
 app.get("/health", (req, res) => res.json({ status: "ok" }));
 
 app.use("/users/auth", usersRouter);
+app.use("/users/keys", usersRouter.keysRouter);
 app.use("/", chatsRouter);
 app.use("/call", callsRouter);
 app.use("/groups", groups.router);
@@ -61,7 +62,28 @@ app.post("/upload-file", upload.single("file"), (req, res) => {
   res.json({ message: "File uploaded successfully", fileUrl });
 });
 
+// STUN/TURN for calls. Set TURN_URLS (comma-separated), TURN_USERNAME and
+// TURN_CREDENTIAL on Render to relay calls across mobile networks.
+app.get("/ice-servers", (req, res) => {
+  const iceServers = [
+    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+  ];
+  const turn = (process.env.TURN_URLS || "").split(",").map((u) => u.trim()).filter(Boolean);
+  if (turn.length) {
+    iceServers.push({
+      urls: turn,
+      username: process.env.TURN_USERNAME || "",
+      credential: process.env.TURN_CREDENTIAL || "",
+    });
+  }
+  res.json({ iceServers });
+});
+
 const server = http.createServer(app);
+
+// Our own PeerJS signalling server for audio/video calls (client path: /peerjs)
+const { ExpressPeerServer } = require("peer");
+app.use("/peerjs", ExpressPeerServer(server, { path: "/", proxied: true }));
 const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET", "POST"] },
 });
@@ -80,7 +102,7 @@ setInterval(() => {
 }, 30 * 1000).unref();
 
 app.post("/users/auth/link-approve", async (req, res) => {
-  const { token, userId } = req.body || {};
+  const { token, userId, keyBundle } = req.body || {};
   const entry = token && linkTokens.get(token);
   if (!entry || entry.expires < Date.now()) {
     return res.status(400).json({ msg: "This QR code has expired. Refresh it on the computer." });
@@ -89,7 +111,8 @@ app.post("/users/auth/link-approve", async (req, res) => {
     const [rows] = await pool.query("SELECT * FROM users WHERE user_id = ?", [userId]);
     if (!rows.length) return res.status(404).json({ msg: "Log in on your phone first." });
     linkTokens.delete(token);
-    io.to(entry.socketId).emit("link:approved", { userData: toUser(rows[0]) });
+    // keyBundle = the user's private key encrypted to the computer; the server can't read it
+    io.to(entry.socketId).emit("link:approved", { userData: toUser(rows[0]), keyBundle: keyBundle || null });
     res.json({ success: true });
   } catch (err) {
     console.error("link-approve error:", err);
@@ -165,8 +188,15 @@ io.on("connection", (socket) => {
 
   socket.on("call-rejected", ({ from }) => {
     io.to(from).emit("call-rejected", { message: "Call was rejected" });
+    const me = userSocketMap.get(socket.id);
+    if (me) socket.to(me).emit("call-answered-elsewhere");
   });
-  socket.on("call-accepted", ({ from }) => io.to(from).emit("call-accepted"));
+  socket.on("call-accepted", ({ from, peerId }) => {
+    io.to(from).emit("call-accepted", { peerId });
+    // stop ringing on this user's other devices
+    const me = userSocketMap.get(socket.id);
+    if (me) socket.to(me).emit("call-answered-elsewhere");
+  });
   socket.on("video-status", ({ to, status }) => io.to(to).emit("video-status", { status }));
   socket.on("audio-status", ({ to, status }) => io.to(to).emit("audio-status", { status }));
 
@@ -188,10 +218,11 @@ io.on("connection", (socket) => {
     userSocketMap.delete(socket.id);
     if (![...userSocketMap.values()].includes(userId)) activeUsers.delete(userId);
     io.emit("updateActiveUsers", Array.from(activeUsers));
+    if (activeUsers.has(userId)) return; // still online on another device
     for (const [caller, recipient] of activeCalls.entries()) {
       if (caller === userId || recipient === userId) {
-        io.to(caller).emit("call-ended");
-        io.to(recipient).emit("call-ended");
+        io.to(caller).emit("call-ended", { from: userId, to: caller === userId ? recipient : caller });
+        io.to(recipient).emit("call-ended", { from: userId, to: caller === userId ? recipient : caller });
         activeCalls.delete(caller);
       }
     }

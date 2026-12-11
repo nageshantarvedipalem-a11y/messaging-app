@@ -7,6 +7,7 @@ import { APP_NAME } from "../config";
 import { Avatar, listTime, TopBar } from "./common";
 import BottomNav from "./BottomNav";
 import { useGroups } from "./GroupsContext";
+import NumberLookup, { phoneMatches } from "./NumberLookup";
 
 export default function ChatsScreen() {
   const navigate = useNavigate();
@@ -57,7 +58,7 @@ export default function ChatsScreen() {
     }));
     const all = [...direct, ...grouped].sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
     const q = query.trim().toLowerCase();
-    return q ? all.filter((r) => r.name.toLowerCase().includes(q) || r.phone.includes(q)) : all;
+    return q ? all.filter((r) => r.name.toLowerCase().includes(q) || phoneMatches(r.phone, q)) : all;
   }, [chatList, groups, activeUsers, query]);
 
   return (
@@ -116,6 +117,7 @@ export default function ChatsScreen() {
           <div className="m-empty">
             <IoChatbubbleEllipses size={48} color="#0e9f6e" />
             <p>{query ? "No chats match your search." : "No chats yet."}</p>
+            {query && <NumberLookup query={query} />}
             {!query && (
               <button className="m-btn m-btn-small" onClick={() => navigate("/contacts")}>
                 Start a chat

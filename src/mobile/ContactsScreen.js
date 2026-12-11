@@ -6,6 +6,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useChat } from "../contexts/ChatContext";
 import { useCall } from "../contexts/CallContext";
 import { Avatar, TopBar } from "./common";
+import NumberLookup, { phoneMatches } from "./NumberLookup";
 
 export default function ContactsScreen() {
   const navigate = useNavigate();
@@ -25,19 +26,19 @@ export default function ContactsScreen() {
     const list = (chatList || []).map((c) => c.userDetail).filter(Boolean);
     list.sort((a, b) => a.name.localeCompare(b.name));
     const q = query.trim().toLowerCase();
-    return q ? list.filter((u) => u.name.toLowerCase().includes(q) || (u.phoneNumber || "").includes(q)) : list;
+    return q ? list.filter((u) => u.name.toLowerCase().includes(q) || phoneMatches(u.phoneNumber, q)) : list;
   }, [chatList, query]);
 
   const addContact = async () => {
     setError("");
     const digits = number.replace(/\D/g, "");
-    if (digits.length < 8 || digits.length > 15) {
-      setError("Enter the number with country code, e.g. +91 98765 43210");
+    if (digits.length < 6 || digits.length > 15) {
+      setError("Enter a valid phone number, e.g. 98765 43210");
       return;
     }
     setSaving(true);
     try {
-      const contact = number.trim().startsWith("+") ? number.trim() : "+" + digits;
+      const contact = number.trim(); // server adds your country code if it's missing
       const res = await fetch(`${API_URL}/chatlists/add-chatlist`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -119,6 +120,7 @@ export default function ContactsScreen() {
           </li>
         </ul>
 
+        {query && <NumberLookup query={query} hide={contacts.map((c) => c.userId)} />}
         <div className="m-section">Contacts on {APP_NAME}</div>
         {!contacts.length ? (
           <div className="m-empty small">No contacts yet. Add one with their phone number.</div>

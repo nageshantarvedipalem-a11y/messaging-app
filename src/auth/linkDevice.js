@@ -4,6 +4,7 @@ import { MdComputer } from "react-icons/md";
 import { API_URL, APP_NAME } from "../config";
 import { useAuth } from "../contexts/AuthContext";
 import "./styles.css";
+import { ensureIdentity, wrapIdentityFor } from "../services/e2e";
 
 // Opened on the phone after scanning the desktop QR code
 function LinkDevice() {
@@ -24,10 +25,17 @@ function LinkDevice() {
   const approve = async () => {
     setStatus("busy");
     try {
+      // Send our encryption key to the computer, locked with its one-time key
+      let keyBundle = null;
+      const k = params.get("k");
+      if (k) {
+        await ensureIdentity(user.userId);
+        keyBundle = await wrapIdentityFor(k, user.userId);
+      }
       const res = await fetch(`${API_URL}/users/auth/link-approve`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, userId: user.userId }),
+        body: JSON.stringify({ token, userId: user.userId, keyBundle }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.msg || "Could not link");

@@ -30,6 +30,13 @@ const schema = [
     expires_at DATETIME NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   ) CHARACTER SET utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS user_keys (
+    key_id VARCHAR(32) PRIMARY KEY,
+    user_id VARCHAR(100) NOT NULL,
+    public_key TEXT NOT NULL,
+    created_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX (user_id, created_at)
+  ) CHARACTER SET utf8mb4`,
   `CREATE TABLE IF NOT EXISTS blocked_users (
     user_id VARCHAR(100) NOT NULL,
     blocked_user_id VARCHAR(100) NOT NULL,

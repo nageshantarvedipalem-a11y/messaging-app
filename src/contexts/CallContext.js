@@ -15,6 +15,18 @@ import axios from "axios";
 import { useCallLogs } from "./CallLogsContext";
 const context = createContext(null);
 
+// STUN/TURN servers come from the backend so TURN passwords stay on the server
+let iceCache = null;
+async function fetchIceServers() {
+  if (iceCache) return iceCache;
+  try {
+    const res = await fetch(`${API_URL}/ice-servers`);
+    const data = await res.json();
+    if (Array.isArray(data.iceServers) && data.iceServers.length) iceCache = data.iceServers;
+  } catch {}
+  return iceCache || [{ urls: "stun:stun.l.google.com:19302" }];
+}
+
 const CallContext = ({ children }) => {
   const { user } = useAuth();
   const { socket, selectedChatUserId } = useChat();
@@ -47,6 +59,10 @@ const CallContext = ({ children }) => {
   const currentStream = useRef(null);
   const peerStream = useRef(null);
   const peerRef = useRef(null);
+  const devicePeerIdRef = useRef("");
+  const answeredStreamRef = useRef(null); // set when this device accepted
+  const mediaConnRef = useRef(null);
+  const handleHangUpRef = useRef(null);
   const timeOut = useRef();
   const startTimeRef = useRef(null);
   const timerIntervalRef = useRef(null);
@@ -54,12 +70,50 @@ const CallContext = ({ children }) => {
 
   useEffect(() => {
     if (user?.userId) {
-      const peer = new Peer(user.userId, { secure: true });
-      peerRef.current = peer;
+      let peer = null;
+      let cancelled = false;
+      setMyPeerId(user.userId); // identity used in signalling
+      const devicePeerId = `${String(user.userId).replace(/[^A-Za-z0-9]+/g, "-")}-${Math.random().toString(36).slice(2, 10)}`;
+      devicePeerIdRef.current = devicePeerId;
 
-      peer.on("open", setMyPeerId);
+      (async () => {
+        const iceServers = await fetchIceServers();
+        if (cancelled) return;
+        const api = new URL(API_URL);
+        const secure = api.protocol === "https:";
+        peer = new Peer(devicePeerId, {
+          host: api.hostname,
+          port: Number(api.port) || (secure ? 443 : 80),
+          path: "/peerjs",
+          secure,
+          config: { iceServers },
+        });
+        peerRef.current = peer;
+        peer.on("error", (e) => console.warn("Call connection error:", e.type || e.message));
+        peer.on("disconnected", () => !peer.destroyed && peer.reconnect());
 
-      peer.on("call", setIncomingCall);
+        // Media arrives only after this device accepted the call
+        peer.on("call", (conn) => {
+          const stream = answeredStreamRef.current;
+          if (!stream) {
+            conn.close();
+            return;
+          }
+          answeredStreamRef.current = null;
+          mediaConnRef.current = conn;
+          conn.answer(stream);
+          conn.on("stream", (remoteStream) => {
+            peerStream.current = remoteStream;
+            setIsCallActive(true);
+            setIsCalling(true);
+            setCallNotAnswered(false);
+          });
+          conn.on("close", () => {
+            handleHangUpRef.current && handleHangUpRef.current(user.userId);
+            stopCallTimer();
+          });
+        });
+      })();
 
       const handleCallInvitation = ({ from, name, profile, callType }) => {
         setIncomingCall({ from });
@@ -92,7 +146,7 @@ const CallContext = ({ children }) => {
         fetchCallHistory();
       };
 
-      const handleCallEnded = ({ from, to }) => {
+      const handleCallEnded = ({ from, to } = {}) => {
         setPlayRingtone(false);
         setIncomingCall(null);
         setIsCalling(false);
@@ -115,10 +169,6 @@ const CallContext = ({ children }) => {
       socket.on("call-not-answered", handleCallNotAnswered);
       socket.on("call-ended", handleCallEnded);
 
-      socket.on("call-accepted", () => {
-        setIsRinging(false);
-        fetchCallHistory();
-      });
 
       socket.on("video-status", ({ status }) =>
         setVideoStatusOfPartner(status)
@@ -127,9 +177,38 @@ const CallContext = ({ children }) => {
         setAudioStatusOfPartner(status)
       );
 
+      // Caller side: the other person accepted on one of their devices
+      const handleAccepted = ({ peerId }) => {
+        setIsRinging(false);
+        fetchCallHistory();
+        const stream = currentStream.current;
+        if (!peerId || !stream || !peerRef.current) return;
+        clearTimeout(timeOut.current);
+        const conn = peerRef.current.call(peerId, stream);
+        mediaConnRef.current = conn;
+        conn.on("stream", (remoteStream) => {
+          peerStream.current = remoteStream;
+          setIsCallActive(true);
+        });
+        conn.on("close", () => {
+          handleHangUpRef.current && handleHangUpRef.current(user.userId);
+          clearTimeout(timeOut.current);
+          stopCallTimer();
+        });
+      };
+      // Callee side: answered or declined on another of my devices
+      const handleAnsweredElsewhere = () => {
+        setIncomingCall(null);
+        setPlayRingtone(false);
+      };
+      socket.on("call-answered-elsewhere", handleAnsweredElsewhere);
+      socket.on("call-accepted", handleAccepted);
+
       // Cleanup on component unmount
       return () => {
-        peer.destroy();
+        cancelled = true;
+        peer && peer.destroy();
+        socket.off("call-answered-elsewhere", handleAnsweredElsewhere);
         socket.off("call-invitation", handleCallInvitation);
         socket.off("recipientUser-details", handleRecipientDetails);
         socket.off("call-rejected", handleCallRejected);
@@ -163,26 +242,16 @@ const CallContext = ({ children }) => {
         );
       }
 
-      incomingCall.answer(currentStream.current);
+      answeredStreamRef.current = currentStream.current;
       setIncomingCall(null);
 
-      // Handle remote stream
-      incomingCall.on("stream", (remoteStream) => {
-        peerStream.current = remoteStream;
-        setIsCallActive(true);
-        setIsCalling(true);
-        setCallNotAnswered(false);
+      // Tell the caller which device to connect to; media follows via peer.on("call")
+      socket.emit("call-accepted", {
+        from: callerDetails.userId,
+        callType,
+        peerId: devicePeerIdRef.current,
       });
-
-      // Notify the server
-      socket.emit("call-accepted", { from: callerDetails.userId, callType });
       fetchCallHistory();
-
-      // Handle call closure
-      incomingCall.on("close", () => {
-        handleHangUp(myPeerId);
-        stopCallTimer();
-      });
     } catch (err) {
       console.error("Error in acceptCall:", err.message, err);
       if (["NotAllowedError", "NotFoundError"].includes(err.name)) {
@@ -206,6 +275,12 @@ const CallContext = ({ children }) => {
     }
     // Notify the remote peer about the hang-up
     socket.emit("call-ended", { from: id, to });
+    answeredStreamRef.current = null;
+    if (mediaConnRef.current) {
+      const c = mediaConnRef.current;
+      mediaConnRef.current = null;
+      try { c.close(); } catch {}
+    }
     removeStreaming();
     setIsCallActive(false);
     setIsCalling(false);
@@ -215,6 +290,8 @@ const CallContext = ({ children }) => {
     clearTimeout(timeOut.current);
     // notifySuccess("Call ended");
   };
+
+  handleHangUpRef.current = handleHangUp;
 
   const rejectCall = () => {
     setIncomingCall(null);
@@ -285,7 +362,7 @@ const CallContext = ({ children }) => {
 
       // Notify recipient
       socket.emit("call-user", {
-        from: myPeerId,
+        from: user.userId,
         to: userId,
         name: user.name,
         profile: user.profile,
@@ -294,13 +371,12 @@ const CallContext = ({ children }) => {
         rProfile: profile,
       });
 
-      // Initiate the call
-      const call = peerRef.current.call(userId, currentStream.current);
+      // Ring the other person; we connect once they accept (see handleAccepted)
       setIsCalling(true);
       setIsRinging(true);
 
       const callLogsData = {
-        callerId: myPeerId,
+        callerId: user.userId,
         receiverId: userId,
         callType,
       };
@@ -316,19 +392,6 @@ const CallContext = ({ children }) => {
         }
       }, 30000);
 
-      // Handle remote stream
-      call.on("stream", (remoteStream) => {
-        peerStream.current = remoteStream;
-        setIsCallActive(true);
-        clearTimeout(timeOut.current);
-      });
-
-      // Handle call closure
-      call.on("close", () => {
-        handleHangUp(myPeerId);
-        clearTimeout(timeOut.current);
-        stopCallTimer();
-      });
     } catch (err) {
       console.error("Error in initiateCall:", err.message, err);
       if (["NotAllowedError", "NotFoundError"].includes(err.name)) {

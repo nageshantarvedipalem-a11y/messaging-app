@@ -1110,3 +1110,6 @@
 .m-sheet-menu button.danger {
   color: #e02424;
 }
+
+.m-lookup { width: 100%; text-align: left; margin-top: 8px; }
+.m-lookup .m-list li { cursor: pointer; }
