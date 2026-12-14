@@ -1,5 +1,5 @@
 # CI/CD for Messaging App
-#  1. CI: build the React frontend + test the backend against a real MySQL
+#  1. CI: build the React frontend + test the backend against real MySQL + Cassandra
 #  2. CD frontend: upload the build to Hostinger by FTP (push to main only)
 #  3. CD backend: Render deploys automatically once these checks pass
 #     (render.yaml: autoDeployTrigger: checksPass), then we health-check it.
@@ -41,7 +41,7 @@ jobs:
           include-hidden-files: true
 
   backend-ci:
-    name: Backend test (MySQL)
+    name: Backend test (MySQL + Cassandra)
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -53,6 +53,15 @@ jobs:
         options: >-
           --health-cmd="mysqladmin ping -proot"
           --health-interval=5s --health-timeout=5s --health-retries=20
+      cassandra:
+        image: cassandra:5.0
+        env:
+          MAX_HEAP_SIZE: 512M
+          HEAP_NEWSIZE: 128M
+        ports: ["9042:9042"]
+        options: >-
+          --health-cmd="cqlsh -e 'describe keyspaces'"
+          --health-interval=10s --health-timeout=10s --health-retries=30
     defaults:
       run:
         working-directory: server
@@ -62,6 +71,8 @@ jobs:
       DB_USER: root
       DB_PASSWORD: root
       DB_NAME: ci_test
+      CASSANDRA_CONTACT_POINTS: 127.0.0.1
+      CASSANDRA_DC: datacenter1
       PORT: 5000
     steps:
       - uses: actions/checkout@v4

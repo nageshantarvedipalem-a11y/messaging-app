@@ -1,32 +1,53 @@
 const express = require("express");
 const { pool, toUser, toMessage, getChat } = require("../db");
+const { cql, batch, bucketOf, readConversation, TimeUuid } = require("../cassandra");
 
 const router = express.Router();
 
-// Upsert the chat-list entry userId -> peerId
-async function updateChatPartner(userId, peerId, lastMessage) {
-  await pool.query(
-    `INSERT INTO chat_partners (user_id, peer_id, last_message, timestamp)
-     VALUES (?, ?, ?, NOW(3))
-     ON DUPLICATE KEY UPDATE last_message = VALUES(last_message), timestamp = NOW(3)`,
-    [userId, peerId, lastMessage]
+// Save a message to Cassandra, refresh both users' chat lists, return it
+async function saveMessage({ senderId, receiverId, message, fileUrl, productUrl }) {
+  const chat = await getChat(senderId, receiverId, true);
+  const id = TimeUuid.now();
+  const now = id.getDate();
+  const bucket = bucketOf(now);
+  const preview = message || (fileUrl ? "📎 File" : "");
+  const inbox = "UPDATE chats_by_user SET chat_id = ?, last_message = ?, updated_at = ? WHERE user_id = ? AND peer_id = ?";
+  await batch([
+    {
+      query: `INSERT INTO messages (chat_id, bucket, message_id, sender_id, receiver_id, message, file_url, product_url)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [chat.id, bucket, id, senderId, receiverId, message || null, fileUrl || null, productUrl || null],
+    },
+    { query: "INSERT INTO chat_buckets (chat_id, bucket) VALUES (?, ?)", params: [chat.id, bucket] },
+    { query: inbox, params: [chat.id, preview, now, senderId, receiverId] },
+    { query: inbox, params: [chat.id, preview, now, receiverId, senderId] },
+  ]);
+  await pool.query("UPDATE chats SET updated_at = NOW() WHERE id = ?", [chat.id]);
+  return toMessage(
+    { message_id: id, sender_id: senderId, receiver_id: receiverId, message, file_url: fileUrl, product_url: productUrl },
+    chat.id,
+    false
   );
 }
 
-// Save a message and return it in frontend shape
-async function saveMessage({ senderId, receiverId, message, fileUrl, productUrl }) {
-  const chat = await getChat(senderId, receiverId, true);
-  const [r] = await pool.query(
-    `INSERT INTO messages (chat_id, sender_id, receiver_id, message, file_url, product_url)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [chat.id, senderId, receiverId, message || null, fileUrl || null, productUrl || null]
-  );
-  await pool.query("UPDATE chats SET updated_at = NOW() WHERE id = ?", [chat.id]);
-  const [rows] = await pool.query("SELECT * FROM messages WHERE id = ?", [r.insertId]);
-  const preview = message || (fileUrl ? "📎 File" : "");
-  await updateChatPartner(senderId, receiverId, preview);
-  await updateChatPartner(receiverId, senderId, preview);
-  return toMessage(rows[0]);
+// When `userId` last read chat `chatId` (a Date), or epoch
+async function lastRead(chatId, userId) {
+  const r = await cql("SELECT last_read FROM chat_reads WHERE chat_id = ? AND user_id = ?", [chatId, userId]);
+  return r.rows.length && r.rows[0].last_read ? r.rows[0].last_read.getDate() : new Date(0);
+}
+
+// Messages from peerId that userId hasn't read yet (capped at 999)
+async function unreadCount(chatId, userId, peerId) {
+  const rows = await readConversation({
+    table: "messages",
+    bucketTable: "chat_buckets",
+    key: "chat_id",
+    id: chatId,
+    since: await lastRead(chatId, userId),
+    limit: 999,
+    columns: "sender_id",
+  });
+  return rows.filter((r) => r.sender_id === peerId).length;
 }
 
 // Possible stored forms of a number someone typed. If they left out the
@@ -95,10 +116,15 @@ router.post("/chatlists/add-chatlist", async (req, res) => {
     if (!rows.length) return res.status(404).json({ error: "This number isn't on the app yet. Send them an invite link." });
     const peerId = rows[0].user_id;
     if (peerId === userId) return res.status(400).json({ error: "That's your own number." });
-    await pool.query(
-      `INSERT IGNORE INTO chat_partners (user_id, peer_id, last_message) VALUES (?, ?, ?)`,
-      [userId, peerId, lastMessage || ""]
-    );
+    const chat = await getChat(userId, peerId, true);
+    // Only add if not already in the list (keep its last message)
+    const had = await cql("SELECT peer_id FROM chats_by_user WHERE user_id = ? AND peer_id = ?", [userId, peerId]);
+    if (!had.rows.length) {
+      await cql(
+        "INSERT INTO chats_by_user (user_id, peer_id, chat_id, last_message, updated_at) VALUES (?, ?, ?, ?, ?)",
+        [userId, peerId, chat.id, lastMessage || "", new Date()]
+      );
+    }
     res.json({ success: true, user: toUser(rows[0]) });
   } catch (err) {
     console.error(err);
@@ -109,23 +135,22 @@ router.post("/chatlists/add-chatlist", async (req, res) => {
 router.get("/users/chatlists/chat-list/:userId", async (req, res) => {
   const { userId } = req.params;
   try {
-    const [partners] = await pool.query(
-      `SELECT cp.peer_id, cp.last_message, cp.timestamp, u.*,
-        (SELECT COUNT(*) FROM messages m
-          WHERE m.sender_id = cp.peer_id AND m.receiver_id = cp.user_id AND m.seen = 0) AS unseen
-       FROM chat_partners cp
-       LEFT JOIN users u ON u.user_id = cp.peer_id
-       WHERE cp.user_id = ?
-       ORDER BY cp.timestamp DESC`,
-      [userId]
+    const inbox = (await cql("SELECT * FROM chats_by_user WHERE user_id = ?", [userId])).rows;
+    inbox.sort((x, y) => (y.updated_at || 0) - (x.updated_at || 0));
+    const ids = inbox.map((p) => p.peer_id);
+    const [users] = ids.length ? await pool.query("SELECT * FROM users WHERE user_id IN (?)", [ids]) : [[]];
+    const byId = new Map(users.map((u) => [u.user_id, u]));
+    const counts = await Promise.all(
+      inbox.map((p) => (p.chat_id == null ? 0 : unreadCount(p.chat_id, userId, p.peer_id)))
     );
     let totalUnseenCount = 0;
-    const userDetails = partners.map((p) => {
-      const count = Number(p.unseen) || 0;
+    const userDetails = inbox.map((p, i) => {
+      const count = counts[i];
       totalUnseenCount += count;
+      const u = byId.get(p.peer_id);
       return {
-        chatPartner: { peerId: p.peer_id, lastMessage: p.last_message, timestamp: p.timestamp },
-        userDetail: p.user_id ? toUser(p) : null,
+        chatPartner: { peerId: p.peer_id, lastMessage: p.last_message, timestamp: p.updated_at },
+        userDetail: u ? toUser(u) : null,
         unseenMessagesCount: count,
       };
     });
@@ -138,10 +163,11 @@ router.get("/users/chatlists/chat-list/:userId", async (req, res) => {
 
 router.put("/users/chats/mark-seen/:chatId", async (req, res) => {
   try {
-    await pool.query(
-      "UPDATE messages SET seen = 1 WHERE chat_id = ? AND receiver_id = ? AND seen = 0",
-      [req.params.chatId, req.body.currentUserId]
-    );
+    await cql("UPDATE chat_reads SET last_read = ? WHERE chat_id = ? AND user_id = ?", [
+      TimeUuid.now(),
+      Number(req.params.chatId),
+      req.body.currentUserId,
+    ]);
     res.json({ message: "Messages marked as seen" });
   } catch (err) {
     res.status(500).json({ error: "An error occurred while marking messages as seen" });
@@ -155,11 +181,19 @@ router.delete("/users/chats/delete-message/:messageId", async (req, res) => {
     return res.status(400).json({ message: "Missing required parameters." });
   }
   try {
-    const [r] = await pool.query(
-      "DELETE FROM messages WHERE id = ? AND sender_id = ?",
-      [messageId, senderId]
-    );
-    if (r.affectedRows) return res.json({ message: "Message deleted" });
+    const [chatId, uuid] = String(messageId).split("_");
+    let id;
+    try {
+      id = TimeUuid.fromString(uuid);
+    } catch {
+      return res.status(400).json({ message: "Bad message id." });
+    }
+    const key = [Number(chatId), bucketOf(id.getDate()), id];
+    const found = await cql("SELECT sender_id FROM messages WHERE chat_id = ? AND bucket = ? AND message_id = ?", key);
+    if (found.rows.length && found.rows[0].sender_id === senderId) {
+      await cql("DELETE FROM messages WHERE chat_id = ? AND bucket = ? AND message_id = ?", key);
+      return res.json({ message: "Message deleted" });
+    }
     res.status(404).json({ message: "Message not found or already deleted." });
   } catch (err) {
     res.status(500).json({ message: "Error deleting message." });
@@ -170,9 +204,9 @@ router.delete("/users/chats/delete-message/:messageId", async (req, res) => {
 router.delete("/users/chats/delete-chat/:chatId", async (req, res) => {
   try {
     await pool.query(
-      `INSERT INTO chat_deletions (chat_id, user_id, deleted_at) VALUES (?, ?, NOW(3))
-       ON DUPLICATE KEY UPDATE deleted_at = NOW(3)`,
-      [req.params.chatId, req.body.userId]
+      `INSERT INTO chat_deletions (chat_id, user_id, deleted_at) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE deleted_at = VALUES(deleted_at)`,
+      [req.params.chatId, req.body.userId, new Date()]
     );
     res.json({ message: "Chat deleted" });
   } catch (err) {
@@ -190,12 +224,20 @@ router.get("/users/chats/:userId/:peerId", async (req, res) => {
       [chat.id, userId]
     );
     const since = del.length ? del[0].deleted_at : new Date(0);
-    const [rows] = await pool.query(
-      "SELECT * FROM messages WHERE chat_id = ? AND timestamp > ? ORDER BY timestamp ASC, id ASC",
-      [chat.id, since]
-    );
+    const rows = await readConversation({
+      table: "messages",
+      bucketTable: "chat_buckets",
+      key: "chat_id",
+      id: chat.id,
+      since,
+    });
+    // A message is seen once the receiver's read marker passes it
+    const peerRead = await lastRead(chat.id, peerId);
+    const myRead = await lastRead(chat.id, userId);
     res.json({
-      messages: rows.map(toMessage),
+      messages: rows.map((m) =>
+        toMessage(m, chat.id, m.message_id.getDate() <= (m.receiver_id === userId ? myRead : peerRead))
+      ),
       chat: { _id: chat.id, participants: [chat.user_a, chat.user_b], updatedAt: chat.updated_at },
     });
   } catch (err) {

@@ -4,7 +4,27 @@ Real-time chat with audio/video calls.
 
 - **Frontend:** React (in `/`), hosted on Hostinger: https://steady-green-dove-24.hostingersite.com
 - **Backend:** Node.js + Express + Socket.IO (in `/server`), hosted on Render
-- **Database:** MySQL (Hostinger). Tables are created automatically when the backend starts.
+- **Databases** (tables are created automatically when the backend starts):
+  - **Cassandra** stores 1:1 messages, group messages, chat lists and call logs.
+  - **MySQL** (Hostinger) stores users, OTP codes, encryption public keys, blocks and group info.
+
+### Why Cassandra for messages
+
+Chat apps such as Discord store messages in Cassandra or ScyllaDB. Both use an **LSM-tree**: a write goes to the commit log and an in-memory MemTable, which is later flushed to an immutable SSTable on disk. Compaction merges SSTables in the background, and Bloom filters skip SSTables that cannot contain a key. Writes are sequential appends, so heavy message traffic stays fast. MySQL's B-tree, by contrast, updates pages in place.
+
+The data model (see `server/cassandra.js`) follows the same pattern:
+
+| Table | Partition key | Sorted by | Used for |
+|---|---|---|---|
+| `messages` | `(chat_id, bucket)` | `message_id` timeuuid, newest first | Loading a 1:1 chat |
+| `group_messages` | `(group_id, bucket)` | `message_id` timeuuid, newest first | Loading a group chat |
+| `chat_buckets` / `group_buckets` | `chat_id` / `group_id` | `bucket` | Skipping empty time ranges |
+| `chats_by_user` | `user_id` | `peer_id` | The chat list (inbox) |
+| `chat_reads` | `chat_id` | `user_id` | Read receipts and unread counts |
+| `call_logs_by_user` | `user_id` | `call_id`, newest first | Call history (one copy per person) |
+| `calls` | `call_id` | n/a | Finding both copies to update a call's status |
+
+A `bucket` is a 10-day window, so no partition grows without limit. Loading a chat reads only the newest buckets, up to 1,000 messages. Queries never use JOINs or `ALLOW FILTERING`; each one reads a single partition.
 - **Calls:** WebRTC via PeerJS
 
 Login is by **phone number + OTP**. Friends add each other by phone number.
@@ -18,7 +38,8 @@ Login is by **phone number + OTP**. Friends add each other by phone number.
 
 ```bash
 cd server
-cp .env.example .env   # fill in your MySQL details
+cp .env.example .env   # fill in your MySQL details (Cassandra defaults to localhost)
+docker compose up -d   # starts Cassandra on port 9042 (needs Docker Desktop)
 npm install
 npm run dev
 ```

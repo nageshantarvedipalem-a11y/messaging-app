@@ -12,6 +12,8 @@ const pool = mysql.createPool({
   charset: "utf8mb4",
 });
 
+// Messages, chat lists and call logs live in Cassandra (cassandra.js).
+// Old MySQL tables with those names are left untouched, not used.
 const schema = [
   `CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -55,44 +57,6 @@ const schema = [
     deleted_at DATETIME(3) NOT NULL,
     PRIMARY KEY (chat_id, user_id)
   ) CHARACTER SET utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS messages (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    chat_id INT NOT NULL,
-    sender_id VARCHAR(100) NOT NULL,
-    receiver_id VARCHAR(100) NOT NULL,
-    message TEXT NULL,
-    file_url VARCHAR(500) NULL,
-    product_url VARCHAR(500) NULL,
-    seen TINYINT(1) DEFAULT 0,
-    timestamp DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
-    INDEX (chat_id),
-    INDEX (receiver_id, seen)
-  ) CHARACTER SET utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS chat_partners (
-    user_id VARCHAR(100) NOT NULL,
-    peer_id VARCHAR(100) NOT NULL,
-    last_message TEXT NULL,
-    timestamp DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
-    PRIMARY KEY (user_id, peer_id)
-  ) CHARACTER SET utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS call_logs (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    caller_id VARCHAR(100) NOT NULL,
-    caller_name VARCHAR(150),
-    caller_profile VARCHAR(500),
-    receiver_id VARCHAR(100) NOT NULL,
-    receiver_name VARCHAR(150),
-    receiver_profile VARCHAR(500),
-    call_type ENUM('audio','video') NOT NULL,
-    status ENUM('missed','completed') DEFAULT 'missed',
-    duration INT DEFAULT 0,
-    started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    ended_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    caller_deleted TINYINT(1) DEFAULT 0,
-    receiver_deleted TINYINT(1) DEFAULT 0,
-    INDEX (caller_id),
-    INDEX (receiver_id)
-  ) CHARACTER SET utf8mb4`,
   `CREATE TABLE IF NOT EXISTS chat_groups (
     id INT AUTO_INCREMENT PRIMARY KEY,
     group_id VARCHAR(100) NOT NULL UNIQUE,
@@ -112,16 +76,6 @@ const schema = [
     last_read_at DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
     PRIMARY KEY (group_id, user_id),
     INDEX (user_id)
-  ) CHARACTER SET utf8mb4`,
-  `CREATE TABLE IF NOT EXISTS group_messages (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    group_id VARCHAR(100) NOT NULL,
-    sender_id VARCHAR(100) NOT NULL,
-    message TEXT NULL,
-    file_url VARCHAR(500) NULL,
-    kind ENUM('text','system') DEFAULT 'text',
-    timestamp DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
-    INDEX (group_id, timestamp)
   ) CHARACTER SET utf8mb4`,
 ];
 
@@ -146,16 +100,17 @@ function toUser(row) {
   };
 }
 
-function toMessage(row) {
+// Message ids are "<chatId>_<timeuuid>" so delete can find the partition
+function toMessage(row, chatId, seen) {
   return {
-    _id: row.id,
+    _id: `${chatId}_${row.message_id}`,
     senderId: row.sender_id,
     receiverId: row.receiver_id,
     message: row.message,
     fileUrl: row.file_url,
     productUrl: row.product_url,
-    seen: !!row.seen,
-    timestamp: row.timestamp,
+    seen: !!seen,
+    timestamp: row.message_id.getDate(),
   };
 }
 

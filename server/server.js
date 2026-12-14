@@ -9,6 +9,7 @@ require("dotenv").config();
 
 const crypto = require("crypto");
 const { initDb, pool, toUser } = require("./db");
+const { initCassandra } = require("./cassandra");
 const usersRouter = require("./routes/users");
 const { router: chatsRouter, saveMessage } = require("./routes/chats");
 const callsRouter = require("./routes/calls");
@@ -229,22 +230,31 @@ io.on("connection", (socket) => {
   });
 });
 
-// Create tables; if the database isn't reachable yet, keep retrying
+// Create tables; if a database isn't reachable yet, keep retrying
 // so the tables appear as soon as access works (no restart needed).
-let dbReady = false;
-function setupDb(attempt = 1) {
-  initDb()
+// MySQL: users, OTP, keys, groups. Cassandra: messages, chat lists, call logs.
+const ready = { mysql: false, cassandra: false };
+function setup(name, init, attempt = 1) {
+  init()
     .then(() => {
-      dbReady = true;
-      console.log("MySQL connected, tables ready");
+      ready[name] = true;
+      console.log(`${name} connected, tables ready`);
     })
     .catch((err) => {
       const wait = Math.min(60, attempt * 5);
-      console.error(`MySQL connection error: ${err.message} (retrying in ${wait}s)`);
-      setTimeout(() => setupDb(attempt + 1), wait * 1000).unref();
+      console.error(`${name} connection error: ${err.message} (retrying in ${wait}s)`);
+      setTimeout(() => setup(name, init, attempt + 1), wait * 1000).unref();
     });
 }
-setupDb();
-app.get("/health/db", (req, res) => res.status(dbReady ? 200 : 503).json({ db: dbReady ? "ok" : "not ready" }));
+setup("mysql", initDb);
+setup("cassandra", initCassandra);
+app.get("/health/db", (req, res) => {
+  const ok = ready.mysql && ready.cassandra;
+  res.status(ok ? 200 : 503).json({
+    db: ok ? "ok" : "not ready",
+    mysql: ready.mysql ? "ok" : "not ready",
+    cassandra: ready.cassandra ? "ok" : "not ready",
+  });
+});
 
 server.listen(PORT, () => console.log(`Server listening on port ${PORT}`));

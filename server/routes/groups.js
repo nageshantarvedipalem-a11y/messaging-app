@@ -3,23 +3,32 @@
 const express = require("express");
 const crypto = require("crypto");
 const { pool, toUser } = require("../db");
+const { cql, batch, bucketOf, readConversation, TimeUuid } = require("../cassandra");
 
 const router = express.Router();
 const MAX_MEMBERS = 256;
 
 const newGroupId = () => `g_${crypto.randomBytes(8).toString("hex")}`;
 
-function toGroupMessage(row) {
+function toGroupMessage(row, names) {
   return {
-    _id: row.id,
+    _id: row.message_id.toString(),
     groupId: row.group_id,
     senderId: row.sender_id,
-    senderName: row.sender_name || "",
+    senderName: names.get(row.sender_id) || "",
     message: row.message,
     fileUrl: row.file_url,
     kind: row.kind,
-    timestamp: row.timestamp,
+    timestamp: row.message_id.getDate(),
   };
+}
+
+// user_id -> name, for showing who sent each group message
+async function namesFor(userIds) {
+  const ids = [...new Set(userIds)];
+  if (!ids.length) return new Map();
+  const [rows] = await pool.query("SELECT user_id, name FROM users WHERE user_id IN (?)", [ids]);
+  return new Map(rows.map((r) => [r.user_id, r.name]));
 }
 
 async function membership(groupId, userId) {
@@ -42,21 +51,23 @@ async function userName(userId) {
 
 // Save a message (text or system note), update the group preview, return it
 async function saveGroupMessage({ groupId, senderId, message, fileUrl, kind = "text" }) {
-  const [r] = await pool.query(
-    "INSERT INTO group_messages (group_id, sender_id, message, file_url, kind) VALUES (?, ?, ?, ?, ?)",
-    [groupId, senderId, message || null, fileUrl || null, kind]
-  );
-  const [rows] = await pool.query(
-    `SELECT gm.*, u.name AS sender_name FROM group_messages gm
-     LEFT JOIN users u ON u.user_id = gm.sender_id WHERE gm.id = ?`,
-    [r.insertId]
-  );
-  const msg = toGroupMessage(rows[0]);
+  const id = TimeUuid.now();
+  const bucket = bucketOf(id.getDate());
+  await batch([
+    {
+      query: `INSERT INTO group_messages (group_id, bucket, message_id, sender_id, message, file_url, kind)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      params: [groupId, bucket, id, senderId, message || null, fileUrl || null, kind],
+    },
+    { query: "INSERT INTO group_buckets (group_id, bucket) VALUES (?, ?)", params: [groupId, bucket] },
+  ]);
+  const row = { message_id: id, group_id: groupId, sender_id: senderId, message, file_url: fileUrl, kind };
+  const msg = toGroupMessage(row, await namesFor([senderId]));
   let preview = message || (fileUrl ? "📎 File" : "");
   if (kind === "text") preview = `${msg.senderName}: ${preview}`;
   await pool.query("UPDATE chat_groups SET last_message = ?, last_at = ? WHERE group_id = ?", [
     preview,
-    rows[0].timestamp,
+    id.getDate(),
     groupId,
   ]);
   return msg;
@@ -112,8 +123,9 @@ router.post("/create", async (req, res) => {
       icon || "",
       userId,
     ]);
-    await pool.query("INSERT INTO group_members (group_id, user_id, role) VALUES ?", [
-      [[groupId, userId, "admin"], ...members.map((id) => [groupId, id, "member"])],
+    const now = new Date();
+    await pool.query("INSERT INTO group_members (group_id, user_id, role, joined_at, last_read_at) VALUES ?", [
+      [[groupId, userId, "admin", now, now], ...members.map((id) => [groupId, id, "member", now, now])],
     ]);
     const creator = await userName(userId);
     const note = await saveGroupMessage({ groupId, senderId: userId, message: `${creator} created group "${name}"`, kind: "system" });
@@ -132,15 +144,28 @@ router.get("/list/:userId", async (req, res) => {
   const { userId } = req.params;
   try {
     const [rows] = await pool.query(
-      `SELECT g.*, gm.role,
-        (SELECT COUNT(*) FROM group_messages m
-          WHERE m.group_id = g.group_id AND m.sender_id <> gm.user_id
-            AND m.kind = 'text' AND m.timestamp > gm.last_read_at) AS unseen,
+      `SELECT g.*, gm.role, gm.last_read_at,
         (SELECT COUNT(*) FROM group_members x WHERE x.group_id = g.group_id) AS member_count
        FROM group_members gm JOIN chat_groups g ON g.group_id = gm.group_id
        WHERE gm.user_id = ? ORDER BY g.last_at DESC`,
       [userId]
     );
+    // Unread = other people's text messages after my read marker (capped at 999)
+    const unseenCounts = await Promise.all(
+      rows.map(async (r) => {
+        const msgs = await readConversation({
+          table: "group_messages",
+          bucketTable: "group_buckets",
+          key: "group_id",
+          id: r.group_id,
+          since: r.last_read_at,
+          limit: 999,
+          columns: "sender_id, kind",
+        });
+        return msgs.filter((m) => m.sender_id !== userId && m.kind === "text").length;
+      })
+    );
+    rows.forEach((r, i) => (r.unseen = unseenCounts[i]));
     let totalUnseen = 0;
     const groups = rows.map((r) => {
       const unseen = Number(r.unseen) || 0;
@@ -179,14 +204,15 @@ router.get("/:groupId/messages", async (req, res) => {
   try {
     const me = await membership(req.params.groupId, req.query.userId);
     if (!me) return res.status(403).json({ error: "You are not a member of this group." });
-    const [rows] = await pool.query(
-      `SELECT gm.*, u.name AS sender_name FROM group_messages gm
-       LEFT JOIN users u ON u.user_id = gm.sender_id
-       WHERE gm.group_id = ? AND gm.timestamp >= ?
-       ORDER BY gm.timestamp ASC, gm.id ASC LIMIT 1000`,
-      [req.params.groupId, me.joined_at]
-    );
-    res.json({ messages: rows.map(toGroupMessage) });
+    const rows = await readConversation({
+      table: "group_messages",
+      bucketTable: "group_buckets",
+      key: "group_id",
+      id: req.params.groupId,
+      since: me.joined_at,
+    });
+    const names = await namesFor(rows.map((m) => m.sender_id));
+    res.json({ messages: rows.map((m) => toGroupMessage(m, names)) });
   } catch (err) {
     res.status(500).json({ error: "Could not load messages." });
   }
@@ -194,7 +220,8 @@ router.get("/:groupId/messages", async (req, res) => {
 
 router.post("/:groupId/read", async (req, res) => {
   try {
-    await pool.query("UPDATE group_members SET last_read_at = NOW(3) WHERE group_id = ? AND user_id = ?", [
+    await pool.query("UPDATE group_members SET last_read_at = ? WHERE group_id = ? AND user_id = ?", [
+      new Date(),
       req.params.groupId,
       req.body.userId,
     ]);
@@ -251,8 +278,9 @@ router.post("/:groupId/members", async (req, res) => {
     if (!users.length) return res.status(400).json({ error: "They are already in the group." });
     const count = (await memberIds(groupId)).length;
     if (count + users.length > MAX_MEMBERS) return res.status(400).json({ error: `A group can have up to ${MAX_MEMBERS} members.` });
-    await pool.query("INSERT INTO group_members (group_id, user_id, role) VALUES ?", [
-      users.map((u) => [groupId, u.user_id, "member"]),
+    const now = new Date();
+    await pool.query("INSERT INTO group_members (group_id, user_id, role, joined_at, last_read_at) VALUES ?", [
+      users.map((u) => [groupId, u.user_id, "member", now, now]),
     ]);
     const note = await saveGroupMessage({
       groupId,
@@ -287,7 +315,11 @@ router.delete("/:groupId/members/:memberId", async (req, res) => {
     const rest = await memberIds(groupId);
     if (!rest.length) {
       // Last person left: delete the group
-      await pool.query("DELETE FROM group_messages WHERE group_id = ?", [groupId]);
+      const buckets = await cql("SELECT bucket FROM group_buckets WHERE group_id = ?", [groupId]);
+      for (const { bucket } of buckets.rows) {
+        await cql("DELETE FROM group_messages WHERE group_id = ? AND bucket = ?", [groupId, bucket]);
+      }
+      await cql("DELETE FROM group_buckets WHERE group_id = ?", [groupId]);
       await pool.query("DELETE FROM chat_groups WHERE group_id = ?", [groupId]);
       if (io) io.to(memberId).emit("groupsUpdated", { groupId });
       return res.json({ success: true, deleted: true });

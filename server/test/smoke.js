@@ -1,4 +1,4 @@
-// Smoke test: run against a live server with an empty MySQL database.
+// Smoke test: run against a live server with empty MySQL and Cassandra databases.
 // Usage: API_URL=http://localhost:5000 node test/smoke.js
 const assert = require("assert");
 const B = (process.env.API_URL || "http://localhost:5000").replace(/\/$/, "");
@@ -6,8 +6,9 @@ const J = { "Content-Type": "application/json" };
 const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.stringify(body) });
 
 (async () => {
-  for (let i = 0; i < 30; i++) {
-    try { if ((await fetch(B + "/health")).ok) break; } catch {}
+  // Wait until both MySQL and Cassandra have their tables
+  for (let i = 0; i < 120; i++) {
+    try { if ((await fetch(B + "/health/db")).ok) break; } catch {}
     await new Promise((r) => setTimeout(r, 1000));
   }
   const login = async (phone, name) => {
@@ -64,6 +65,63 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   assert(lk0.users && lk0.users[0].userId === b.userId, "lookup with leading 0 finds the user");
   const miss = await fetch(`${B}/users/lookup?phone=9111111111&userId=${a.userId}`);
   assert.strictEqual(miss.status, 404, "unknown number -> 404");
+
+  // 1:1 messages over the socket, stored in Cassandra
+  const { io } = require("socket.io-client");
+  const connect = (userId) =>
+    new Promise((res) => {
+      const s = io(B, { transports: ["websocket"] });
+      s.on("connect", () => { s.emit("joinChat", userId); res(s); });
+    });
+  const sa = await connect(a.userId);
+  const sb = await connect(b.userId);
+  const got = new Promise((res) => sb.once("messageReceived", res));
+  sa.emit("privateMessage", { senderId: a.userId, receiverId: b.userId, message: "hello from cassandra" });
+  const msg = await got;
+  assert(msg._id && msg.message === "hello from cassandra", "message delivered live");
+  const bList = await (await fetch(`${B}/users/chatlists/chat-list/${b.userId}`)).json();
+  assert.strictEqual(bList.totalUnseenCount, 1, "receiver has 1 unread");
+  assert.strictEqual(bList.userDetails[0].chatPartner.lastMessage, "hello from cassandra", "chat list preview");
+  let conv = await (await fetch(`${B}/users/chats/${b.userId}/${a.userId}`)).json();
+  assert.strictEqual(conv.messages.length, 1, "history loads from Cassandra");
+  assert.strictEqual(conv.messages[0].seen, false, "not seen yet");
+  await fetch(`${B}/users/chats/mark-seen/${conv.chat._id}`, {
+    method: "PUT", headers: J, body: JSON.stringify({ currentUserId: b.userId }),
+  });
+  conv = await (await fetch(`${B}/users/chats/${a.userId}/${b.userId}`)).json();
+  assert.strictEqual(conv.messages[0].seen, true, "sender sees the blue tick");
+  const bList2 = await (await fetch(`${B}/users/chatlists/chat-list/${b.userId}`)).json();
+  assert.strictEqual(bList2.totalUnseenCount, 0, "unread cleared");
+  const notMine = await fetch(`${B}/users/chats/delete-message/${msg._id}?senderId=${b.userId}`, { method: "DELETE" });
+  assert.strictEqual(notMine.status, 404, "can't delete someone else's message");
+  const delMsg = await fetch(`${B}/users/chats/delete-message/${msg._id}?senderId=${a.userId}`, { method: "DELETE" });
+  assert.strictEqual(delMsg.status, 200, "sender deletes message");
+  conv = await (await fetch(`${B}/users/chats/${a.userId}/${b.userId}`)).json();
+  assert.strictEqual(conv.messages.length, 0, "deleted message is gone");
+
+  // Group message over the socket
+  const gReply = await new Promise((res) =>
+    sb.emit("groupMessage", { groupId: gid, senderId: b.userId, message: "hi group" }, res)
+  );
+  assert(gReply.ok, "group message sent");
+  const cGroups = await (await fetch(`${B}/groups/list/${c.userId}`)).json();
+  assert.strictEqual(cGroups.groups[0].unseen, 1, "group unread for other member");
+  const gm2 = await (await fetch(`${B}/groups/${gid}/messages?userId=${c.userId}`)).json();
+  assert(gm2.messages.some((m) => m.message === "hi group" && m.senderName === "CI Bob"), "group message stored with sender name");
+  sa.close();
+  sb.close();
+
+  // Call status update and per-user delete
+  await fetch(`${B}/call/update-call-logs`, {
+    method: "PATCH", headers: J, body: JSON.stringify({ id: call.call._id, status: "completed" }),
+  });
+  const bLogs = await (await fetch(`${B}/call/fetch-call-logs?userId=${b.userId}`)).json();
+  assert.strictEqual(bLogs.length, 0, "completed incoming call is hidden");
+  await fetch(`${B}/call/delete-call-logs/delete/${call.call._id}`, {
+    method: "DELETE", headers: J, body: JSON.stringify({ userId: a.userId }),
+  });
+  const aLogs = await (await fetch(`${B}/call/fetch-call-logs?userId=${a.userId}`)).json();
+  assert.strictEqual(aLogs.length, 0, "caller deleted their call log");
 
   // E2E public keys: store public key, refuse private key material
   const jwk = JSON.stringify({ kty: "EC", crv: "P-256", x: "x", y: "y" });
