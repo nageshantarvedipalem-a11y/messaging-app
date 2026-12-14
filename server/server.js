@@ -82,8 +82,15 @@ app.get("/ice-servers", (req, res) => {
 const server = http.createServer(app);
 
 // Our own PeerJS signalling server for audio/video calls (client path: /peerjs)
+// PeerJS's WebSocket server rejects every upgrade outside its own path, which
+// broke socket.io's WebSocket transport. Give it a private server object and
+// hand it only /peerjs upgrades; socket.io handles the rest.
 const { ExpressPeerServer } = require("peer");
-app.use("/peerjs", ExpressPeerServer(server, { path: "/", proxied: true }));
+const peerHttp = http.createServer();
+app.use("/peerjs", ExpressPeerServer(peerHttp, { path: "/", proxied: true }));
+server.on("upgrade", (req, socket, head) => {
+  if (req.url.startsWith("/peerjs")) peerHttp.emit("upgrade", req, socket, head);
+});
 const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET", "POST"] },
 });
