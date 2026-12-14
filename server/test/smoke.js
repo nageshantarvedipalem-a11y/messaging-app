@@ -5,7 +5,13 @@ const B = (process.env.API_URL || "http://localhost:5000").replace(/\/$/, "");
 const J = { "Content-Type": "application/json" };
 const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.stringify(body) });
 
+// Name the step we're on, so a hang reports where it stopped
+let stage = "start";
+const step = (name) => { stage = name; console.log("..", name); };
+setTimeout(() => { console.error(`Smoke test timed out at: ${stage}`); process.exit(1); }, 4 * 60 * 1000);
+
 (async () => {
+  step("waiting for MySQL + Cassandra")
   // Wait until both MySQL and Cassandra have their tables
   for (let i = 0; i < 120; i++) {
     try { if ((await fetch(B + "/health/db")).ok) break; } catch {}
@@ -20,6 +26,7 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
     assert(v.userData && v.userData.phoneNumber === phone, "verify-otp signs in");
     return v.userData;
   };
+  step("login");
   const a = await login("+919000000001", "CI Alice");
   const b = await login("+919000000002", "CI Bob");
   assert(a.userId !== b.userId, "two users");
@@ -40,7 +47,7 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const bl = await (await fetch(`${B}/users/auth/blocked-users/${a.userId}`)).json();
   assert.deepStrictEqual(bl.blockedUsers, [b.userId], "block works");
 
-  // Groups
+  step("groups");
   const c = await login("+919000000003", "CI Carol");
   const g = await (await post("/groups/create", { userId: a.userId, name: "CI Team", memberIds: [b.userId] })).json();
   assert(g.group && g.group.members.length === 2, "group created with 2 members");
@@ -71,14 +78,20 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const connect = (userId) =>
     new Promise((res) => {
       const s = io(B, { transports: ["websocket"] });
-      s.on("connect", () => { s.emit("joinChat", userId); res(s); });
+      s.on("connect", () => {
+        s.emit("joinChat", userId);
+        setTimeout(() => res(s), 500); // let the server put us in our room
+      });
     });
+  step("socket connect");
   const sa = await connect(a.userId);
   const sb = await connect(b.userId);
+  step("1:1 message over socket");
   const got = new Promise((res) => sb.once("messageReceived", res));
   sa.emit("privateMessage", { senderId: a.userId, receiverId: b.userId, message: "hello from cassandra" });
   const msg = await got;
   assert(msg._id && msg.message === "hello from cassandra", "message delivered live");
+  step("chat list + history");
   const bList = await (await fetch(`${B}/users/chatlists/chat-list/${b.userId}`)).json();
   assert.strictEqual(bList.totalUnseenCount, 1, "receiver has 1 unread");
   assert.strictEqual(bList.userDetails[0].chatPartner.lastMessage, "hello from cassandra", "chat list preview");
@@ -99,7 +112,7 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   conv = await (await fetch(`${B}/users/chats/${a.userId}/${b.userId}`)).json();
   assert.strictEqual(conv.messages.length, 0, "deleted message is gone");
 
-  // Group message over the socket
+  step("group message over socket");
   const gReply = await new Promise((res) =>
     sb.emit("groupMessage", { groupId: gid, senderId: b.userId, message: "hi group" }, res)
   );
@@ -111,7 +124,7 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   sa.close();
   sb.close();
 
-  // Call status update and per-user delete
+  step("call status + delete");
   await fetch(`${B}/call/update-call-logs`, {
     method: "PATCH", headers: J, body: JSON.stringify({ id: call.call._id, status: "completed" }),
   });
@@ -123,7 +136,7 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const aLogs = await (await fetch(`${B}/call/fetch-call-logs?userId=${a.userId}`)).json();
   assert.strictEqual(aLogs.length, 0, "caller deleted their call log");
 
-  // E2E public keys: store public key, refuse private key material
+  step("keys"); // store public key, refuse private key material
   const jwk = JSON.stringify({ kty: "EC", crv: "P-256", x: "x", y: "y" });
   assert((await (await post("/users/auth/keys", { userId: a.userId, keyId: "testkey0001", publicKey: jwk })).json()).success, "public key stored");
   const cur = await (await fetch(`${B}/users/keys/current/${a.userId}`)).json();

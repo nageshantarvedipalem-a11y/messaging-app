@@ -43,6 +43,7 @@ jobs:
   backend-ci:
     name: Backend test (MySQL + Cassandra)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       mysql:
         image: mysql:8.0
