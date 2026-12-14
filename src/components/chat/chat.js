@@ -1,4 +1,5 @@
 import { API_URL } from "../../config";
+import MessageTicks from "../MessageTicks";
 import React, { useEffect, useState, useRef } from "react";
 
 //import contexts
@@ -33,7 +34,7 @@ import { IoMdDownload, IoMdClose } from "react-icons/io";
 import { TbPhone } from "react-icons/tb";
 import { BsSendPlus } from "react-icons/bs";
 import { MdOutlineArrowBack, MdContentCopy } from "react-icons/md";
-import { BiCheckDouble, BiEdit } from "react-icons/bi";
+import { BiEdit } from "react-icons/bi";
 import { GrFormAttachment, GrClose } from "react-icons/gr";
 import { FaPlay } from "react-icons/fa";
 import { RiUserForbidLine, RiUserLine } from "react-icons/ri";
@@ -607,8 +608,8 @@ const Chat = () => {
                     minute: "2-digit",
                   })}
                 </span>
-                {isCurrentUser && <BiCheckDouble size={20} style={{}} />}
-                {isCurrentUser && (
+                {isCurrentUser && <MessageTicks msg={msg} size={18} />}
+                {isCurrentUser && !msg.pending && (
                   <TfiAngleDown
                     size={14}
                     onClick={() => toggleShowMessageOption(msg._id)}

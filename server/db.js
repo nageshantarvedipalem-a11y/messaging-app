@@ -64,6 +64,7 @@ const schema = [
     file_url VARCHAR(500) NULL,
     product_url VARCHAR(500) NULL,
     seen TINYINT(1) DEFAULT 0,
+    delivered TINYINT(1) DEFAULT 0,
     timestamp DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3),
     INDEX (chat_id),
     INDEX (receiver_id, seen)
@@ -125,9 +126,23 @@ const schema = [
   ) CHARACTER SET utf8mb4`,
 ];
 
+// Columns added after the first release (CREATE TABLE IF NOT EXISTS won't add them)
+const migrations = [
+  "ALTER TABLE messages ADD COLUMN delivered TINYINT(1) DEFAULT 0 AFTER seen",
+  "ALTER TABLE messages ADD INDEX receiver_delivered (receiver_id, delivered)",
+];
+
 async function initDb() {
   for (const sql of schema) {
     await pool.query(sql);
+  }
+  for (const sql of migrations) {
+    try {
+      await pool.query(sql);
+    } catch (err) {
+      // Already applied: duplicate column / duplicate index
+      if (err.errno !== 1060 && err.errno !== 1061) throw err;
+    }
   }
 }
 
@@ -155,6 +170,7 @@ function toMessage(row) {
     fileUrl: row.file_url,
     productUrl: row.product_url,
     seen: !!row.seen,
+    delivered: !!row.delivered || !!row.seen,
     timestamp: row.timestamp,
   };
 }

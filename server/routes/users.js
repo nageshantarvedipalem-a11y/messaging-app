@@ -120,6 +120,9 @@ router.post("/keys", async (req, res) => {
     if (existing.length && existing[0].user_id !== userId) return res.status(409).json({ msg: "Key id in use" });
     if (!existing.length) {
       await pool.query("INSERT INTO user_keys (key_id, user_id, public_key) VALUES (?, ?, ?)", [keyId, userId, publicKey]);
+      // Senders holding queued messages for this user can send them now
+      const io = req.app.get("io");
+      if (io) io.emit("keyPublished", { userId });
     }
     res.json({ success: true });
   } catch (err) {

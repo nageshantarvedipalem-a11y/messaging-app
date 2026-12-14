@@ -141,7 +141,8 @@ io.on("connection", (socket) => {
 
   socket.on("privateMessage", async (data) => {
     try {
-      const saved = await saveMessage(data);
+      const room = io.sockets.adapter.rooms.get(data.receiverId);
+      const saved = await saveMessage(data, !!(room && room.size));
       socket.emit("messageReceived", saved);
       socket.to(data.receiverId).emit("messageReceived", saved);
     } catch (err) {
@@ -184,7 +185,22 @@ io.on("connection", (socket) => {
     io.emit("updateActiveUsers", Array.from(activeUsers));
   });
 
-  socket.on("joinChat", (userId) => socket.join(userId));
+  // A device came online: everything waiting for it is now delivered
+  socket.on("joinChat", async (userId) => {
+    if (!userId) return;
+    socket.join(userId);
+    try {
+      const [rows] = await pool.query(
+        "SELECT DISTINCT sender_id FROM messages WHERE receiver_id = ? AND delivered = 0",
+        [userId]
+      );
+      if (!rows.length) return;
+      await pool.query("UPDATE messages SET delivered = 1 WHERE receiver_id = ? AND delivered = 0", [userId]);
+      for (const r of rows) io.to(r.sender_id).emit("messagesDelivered", { to: userId });
+    } catch (err) {
+      console.error("delivered update error:", err.message);
+    }
+  });
 
   socket.on("call-user", ({ from, to, name, profile, callType, rName, rProfile }) => {
     if (!from || !to) return;

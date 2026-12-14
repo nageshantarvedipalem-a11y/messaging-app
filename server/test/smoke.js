@@ -65,11 +65,52 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const miss = await fetch(`${B}/users/lookup?phone=9111111111&userId=${a.userId}`);
   assert.strictEqual(miss.status, 404, "unknown number -> 404");
 
+  // WhatsApp-style ticks: sent -> delivered (when B connects) -> read (blue)
+  const { io } = require("socket.io-client");
+  const connect = (userId) =>
+    new Promise((res, rej) => {
+      const s = io(B, { transports: ["websocket"], reconnection: false });
+      s.on("connect", () => {
+        s.emit("joinChat", userId);
+        setTimeout(() => res(s), 500);
+      });
+      s.on("connect_error", rej);
+    });
+  const waitFor = (sock, event, ms = 5000) =>
+    new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error(`no ${event} event`)), ms);
+      sock.once(event, (d) => { clearTimeout(t); res(d); });
+    });
+  const sa = await connect(a.userId);
+  const mine = waitFor(sa, "messageReceived");
+  sa.emit("privateMessage", { senderId: a.userId, receiverId: b.userId, message: "tick test" });
+  const sent = await mine;
+  assert(sent._id && sent.delivered === false && sent.seen === false, "B offline: single tick");
+  const deliveredEvt = waitFor(sa, "messagesDelivered");
+  const sb = await connect(b.userId);
+  assert.strictEqual((await deliveredEvt).to, b.userId, "B came online: A told it's delivered");
+  let conv = await (await fetch(`${B}/users/chats/${a.userId}/${b.userId}`)).json();
+  assert(conv.messages[0].delivered && !conv.messages[0].seen, "stored as delivered");
+  const live = waitFor(sa, "messageReceived");
+  sa.emit("privateMessage", { senderId: a.userId, receiverId: b.userId, message: "while online" });
+  assert.strictEqual((await live).delivered, true, "B online: delivered straight away");
+  const seenEvt = waitFor(sa, "messagesSeen");
+  await fetch(`${B}/users/chats/mark-seen/${conv.chat._id}`, {
+    method: "PUT", headers: J, body: JSON.stringify({ currentUserId: b.userId }),
+  });
+  assert.strictEqual((await seenEvt).by, b.userId, "A told B read it");
+  conv = await (await fetch(`${B}/users/chats/${a.userId}/${b.userId}`)).json();
+  assert(conv.messages.every((m) => m.seen), "stored as read");
+  const keyEvt = waitFor(sb, "keyPublished");
+
   // E2E public keys: store public key, refuse private key material
   const jwk = JSON.stringify({ kty: "EC", crv: "P-256", x: "x", y: "y" });
   assert((await (await post("/users/auth/keys", { userId: a.userId, keyId: "testkey0001", publicKey: jwk })).json()).success, "public key stored");
   const cur = await (await fetch(`${B}/users/keys/current/${a.userId}`)).json();
   assert.strictEqual(cur.keyId, "testkey0001", "current key returned");
+  assert.strictEqual((await keyEvt).userId, a.userId, "new key announced so queued messages can send");
+  sa.close();
+  sb.close();
   const priv = await post("/users/auth/keys", { userId: a.userId, keyId: "testkey0002", publicKey: JSON.stringify({ kty: "EC", crv: "P-256", d: "secret" }) });
   assert.strictEqual(priv.status, 400, "private key rejected");
   const ice = await (await fetch(`${B}/ice-servers`)).json();

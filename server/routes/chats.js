@@ -14,12 +14,13 @@ async function updateChatPartner(userId, peerId, lastMessage) {
 }
 
 // Save a message and return it in frontend shape
-async function saveMessage({ senderId, receiverId, message, fileUrl, productUrl }) {
+// `online` = the receiver has a connected device, so it's delivered right away
+async function saveMessage({ senderId, receiverId, message, fileUrl, productUrl }, online = false) {
   const chat = await getChat(senderId, receiverId, true);
   const [r] = await pool.query(
-    `INSERT INTO messages (chat_id, sender_id, receiver_id, message, file_url, product_url)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [chat.id, senderId, receiverId, message || null, fileUrl || null, productUrl || null]
+    `INSERT INTO messages (chat_id, sender_id, receiver_id, message, file_url, product_url, delivered)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [chat.id, senderId, receiverId, message || null, fileUrl || null, productUrl || null, online ? 1 : 0]
   );
   await pool.query("UPDATE chats SET updated_at = NOW() WHERE id = ?", [chat.id]);
   const [rows] = await pool.query("SELECT * FROM messages WHERE id = ?", [r.insertId]);
@@ -138,10 +139,20 @@ router.get("/users/chatlists/chat-list/:userId", async (req, res) => {
 
 router.put("/users/chats/mark-seen/:chatId", async (req, res) => {
   try {
-    await pool.query(
-      "UPDATE messages SET seen = 1 WHERE chat_id = ? AND receiver_id = ? AND seen = 0",
-      [req.params.chatId, req.body.currentUserId]
+    const me = req.body.currentUserId;
+    const [r] = await pool.query(
+      "UPDATE messages SET seen = 1, delivered = 1 WHERE chat_id = ? AND receiver_id = ? AND seen = 0",
+      [req.params.chatId, me]
     );
+    // Turn the sender's ticks blue right away
+    if (r.affectedRows) {
+      const [c] = await pool.query("SELECT user_a, user_b FROM chats WHERE id = ?", [req.params.chatId]);
+      const io = req.app.get("io");
+      if (c.length && io) {
+        const peer = c[0].user_a === me ? c[0].user_b : c[0].user_a;
+        io.to(peer).emit("messagesSeen", { by: me });
+      }
+    }
     res.json({ message: "Messages marked as seen" });
   } catch (err) {
     res.status(500).json({ error: "An error occurred while marking messages as seen" });

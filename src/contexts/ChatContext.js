@@ -4,6 +4,7 @@ import React, {
   createContext,
   useMemo,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { io } from "socket.io-client";
@@ -12,7 +13,8 @@ import axios from "axios";
 //imports contexts
 import { useToast } from "./ToastContext";
 import { useAuth } from "./AuthContext";
-import { ensureIdentity, encryptFor, decryptText, e2eSupported } from "../services/e2e";
+import { ensureIdentity, encryptFor, decryptText, e2eSupported, NoRecipientKeyError } from "../services/e2e";
+import { addToOutbox, loadOutbox, removeFromOutbox, pendingFor } from "../services/outbox";
 import { watchSocket } from "../services/net";
 
 // Decrypt the text of a list of messages (non-encrypted text passes through)
@@ -61,7 +63,10 @@ const ChatContext = ({ children }) => {
   const [isChatListLoading, setIsChatListLoading] = useState(true);
   const [isMessageSent, setIsMessageSent] = useState(false);
 
-  // Text is end-to-end encrypted before it leaves this device
+  // Text is end-to-end encrypted before it leaves this device.
+  // If the contact has no key yet (never opened the app), the message waits
+  // in this device's outbox with a clock icon and sends itself later.
+  const warnedRef = useRef(new Set());
   const sendMessage = async (peerId, message, fileUrl, productUrl) => {
     if (!socket) return false;
     let body = message;
@@ -74,6 +79,23 @@ const ChatContext = ({ children }) => {
         await ensureIdentity(user.userId);
         body = await encryptFor(peerId, String(message));
       } catch (err) {
+        if (err instanceof NoRecipientKeyError) {
+          const item = {
+            tempId: `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            receiverId: peerId,
+            message: String(message),
+            fileUrl: fileUrl || null,
+            productUrl: productUrl || null,
+            timestamp: new Date().toISOString(),
+          };
+          addToOutbox(user.userId, item);
+          setMessages((prev) => [...prev, { ...item, _id: item.tempId, senderId: user.userId, pending: true }]);
+          if (!warnedRef.current.has(peerId)) {
+            warnedRef.current.add(peerId);
+            notifyWarning("They haven't opened the app yet. Your message will send automatically when they do.");
+          }
+          return true;
+        }
         notifyError(err.message || "Could not encrypt the message");
         return false;
       }
@@ -86,6 +108,37 @@ const ChatContext = ({ children }) => {
       productUrl,
     });
     return true;
+  };
+
+  // Try to send everything waiting in the outbox (optionally only for one contact)
+  const flushingRef = useRef(false);
+  const flushOutbox = async (onlyPeerId) => {
+    if (!socket || !socket.connected || !user || !user.userId || flushingRef.current) return;
+    const items = loadOutbox(user.userId).filter((m) => !onlyPeerId || m.receiverId === onlyPeerId);
+    if (!items.length) return;
+    flushingRef.current = true;
+    try {
+      await ensureIdentity(user.userId);
+      for (const m of items) {
+        let body;
+        try {
+          body = await encryptFor(m.receiverId, m.message);
+        } catch {
+          continue; // still no key: keep waiting
+        }
+        socket.emit("privateMessage", {
+          senderId: user.userId,
+          receiverId: m.receiverId,
+          message: body,
+          fileUrl: m.fileUrl,
+          productUrl: m.productUrl,
+        });
+        removeFromOutbox(user.userId, m.tempId);
+        setMessages((prev) => prev.filter((x) => x._id !== m.tempId));
+      }
+    } finally {
+      flushingRef.current = false;
+    }
   };
 
   const fetchChatsLists = async () => {
@@ -154,10 +207,10 @@ const ChatContext = ({ children }) => {
         const chat = await response.json();
         await ensureIdentity(user.userId).catch(() => {});
         setChatId(chat.chat ? chat.chat._id : null);
-        setMessages(await decryptAll(chat.messages));
+        setMessages([...(await decryptAll(chat.messages)), ...pendingFor(user.userId, peerId)]);
       } catch (err) {
         // notifyError('Error fetching chats:' + err)
-        setMessages([]);
+        setMessages(pendingFor(user.userId, peerId));
       }
     }
   };
@@ -377,12 +430,15 @@ const ChatContext = ({ children }) => {
     }
 
     const handleMessageReceived = async ({
+      _id,
       senderId,
       receiverId,
       message: rawMessage,
       fileUrl,
       productUrl,
       timestamp,
+      delivered,
+      seen,
     }) => {
       if (user && user.userId) await ensureIdentity(user.userId).catch(() => {});
       const message = rawMessage ? await decryptText(rawMessage) : rawMessage;
@@ -394,9 +450,13 @@ const ChatContext = ({ children }) => {
       if (isCurrentChat) {
         setMessages((prevMessages) => [
           ...prevMessages,
-          { senderId, receiverId, message, fileUrl, productUrl, timestamp },
+          { _id, senderId, receiverId, message, fileUrl, productUrl, timestamp, delivered, seen },
         ]);
         setIsMessageSent(true);
+        // Chat is open and on screen: it's read now (sender gets blue ticks)
+        if (receiverId === currentUserId && chatId && document.visibilityState === "visible") {
+          markMessagesAsSeen(chatId);
+        }
       }
 
       if (receiverId === currentUserId && !isCurrentChat) {
@@ -413,7 +473,45 @@ const ChatContext = ({ children }) => {
     return () => {
       socket.off("messageReceived", handleMessageReceived);
     };
-  }, [socket, currentUserId, selectedChatUserId, isChatOpen]);
+  }, [socket, currentUserId, selectedChatUserId, isChatOpen, chatId]);
+
+  // Coming back to a tab with the chat open counts as reading it
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && chatId && selectedChatUserId) markMessagesAsSeen(chatId);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [chatId, selectedChatUserId]);
+
+  // Live tick updates for messages I sent
+  useEffect(() => {
+    if (!socket) return;
+    const onDelivered = ({ to }) =>
+      setMessages((prev) =>
+        prev.map((m) => (m.receiverId === to && !m.pending ? { ...m, delivered: true } : m))
+      );
+    const onSeen = ({ by }) =>
+      setMessages((prev) =>
+        prev.map((m) => (m.receiverId === by && !m.pending ? { ...m, delivered: true, seen: true } : m))
+      );
+    // A contact just opened the app and has a key: send what was waiting for them
+    const onKey = ({ userId }) => flushOutbox(userId);
+    const onConnect = () => flushOutbox();
+    socket.on("messagesDelivered", onDelivered);
+    socket.on("messagesSeen", onSeen);
+    socket.on("keyPublished", onKey);
+    socket.on("connect", onConnect);
+    const timer = setInterval(() => flushOutbox(), 60 * 1000);
+    flushOutbox();
+    return () => {
+      socket.off("messagesDelivered", onDelivered);
+      socket.off("messagesSeen", onSeen);
+      socket.off("keyPublished", onKey);
+      socket.off("connect", onConnect);
+      clearInterval(timer);
+    };
+  }, [socket, user && user.userId]);
 
   return (
     <chatContext.Provider

@@ -38,3 +38,7 @@ body {
 @keyframes connection-bar-pulse {
   50% { opacity: 0.25; }
 }
+
+/* Message status ticks (sent / delivered / read / waiting) */
+.msg-tick { color: #8696a0; flex-shrink: 0; }
+.msg-tick.seen { color: #53bdeb; }

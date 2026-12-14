@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import MessageTicks from "../components/MessageTicks";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  IoArrowBack, IoVideocam, IoCall, IoEllipsisVertical, IoCheckmark, IoCheckmarkDone, IoTrashOutline,
+  IoArrowBack, IoVideocam, IoCall, IoEllipsisVertical, IoTrashOutline,
 } from "react-icons/io5";
 import { useChat } from "../contexts/ChatContext";
 import { useCall } from "../contexts/CallContext";
@@ -127,7 +128,7 @@ export default function ConversationScreen() {
                 <div
                   className={`m-bubble ${mine ? "mine" : ""}`}
                   onClick={(e) => {
-                    if (!mine || !m._id) return;
+                    if (!mine || !m._id || m.pending) return;
                     e.stopPropagation();
                     setActiveMsg(activeMsg === id ? null : id);
                   }}
@@ -136,14 +137,7 @@ export default function ConversationScreen() {
                   {m.message && <span className="m-bubble-text">{m.message}</span>}
                   <span className="m-bubble-meta">
                     {bubbleTime(m.timestamp)}
-                    {mine &&
-                      (m.seen ? (
-                        <IoCheckmarkDone size={16} className="m-tick seen" />
-                      ) : m._id ? (
-                        <IoCheckmarkDone size={16} className="m-tick" />
-                      ) : (
-                        <IoCheckmark size={16} className="m-tick" />
-                      ))}
+                    {mine && <MessageTicks msg={m} />}
                   </span>
                 </div>
                 {activeMsg === id && (
