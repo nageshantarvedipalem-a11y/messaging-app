@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState } from "react";
+import { clearChatCache } from "../services/chatCache";
 import { useToast } from "./ToastContext";
 
 const AuthContext = createContext();
@@ -40,6 +41,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logOut = () => {
+    clearChatCache(); // don't leave this person's chats on a shared device
     localStorage.removeItem(STORAGE_KEY);
     sessionStorage.removeItem(STORAGE_KEY);
     setUserState({});

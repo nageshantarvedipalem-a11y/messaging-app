@@ -15,6 +15,7 @@ import { useToast } from "./ToastContext";
 import { useAuth } from "./AuthContext";
 import { ensureIdentity, encryptFor, decryptText, e2eSupported, NoRecipientKeyError } from "../services/e2e";
 import { addToOutbox, loadOutbox, removeFromOutbox, pendingFor } from "../services/outbox";
+import { loadChatList, saveChatList, loadMessages, saveMessages } from "../services/chatCache";
 import { watchSocket } from "../services/net";
 
 // Decrypt the text of a list of messages (non-encrypted text passes through)
@@ -42,12 +43,13 @@ const ChatContext = ({ children }) => {
 
   //states
   const [messages, setMessages] = useState([]);
-  const [chatList, setChatList] = useState([]);
+  const cachedChats = useMemo(() => loadChatList(user && user.userId), [user && user.userId]);
+  const [chatList, setChatList] = useState(() => (cachedChats && cachedChats.list) || []);
   const [activeUsers, setActiveUsers] = useState([]);
   const [selectedUser, setSelectedUser] = useState({});
 
   const [selectedChatUserId, setSelectedChatUserId] = useState("");
-  const [totalUnseenMsgCount, setTotalUnseenMsgCount] = useState(0);
+  const [totalUnseenMsgCount, setTotalUnseenMsgCount] = useState(() => (cachedChats && cachedChats.unseen) || 0);
   const [currentUserId, setCurrentUserId] = useState();
 
   const [selectedFilePrev, setSelectedFilePrev] = useState(null);
@@ -60,7 +62,7 @@ const ChatContext = ({ children }) => {
   const [isUserBlocked, setIsUserBlocked] = useState(false);
   const [isBlockedMe, setIsblockedByMe] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
-  const [isChatListLoading, setIsChatListLoading] = useState(true);
+  const [isChatListLoading, setIsChatListLoading] = useState(!cachedChats);
   const [isMessageSent, setIsMessageSent] = useState(false);
 
   // Text is end-to-end encrypted before it leaves this device.
@@ -141,13 +143,16 @@ const ChatContext = ({ children }) => {
     }
   };
 
+  const chatRetryRef = useRef({ timer: null, wait: 3000 });
   const fetchChatsLists = async () => {
     if (user.userId) {
+      clearTimeout(chatRetryRef.current.timer);
       try {
         await ensureIdentity(user.userId).catch(() => {});
         const response = await fetch(
           `${API_URL}/users/chatlists/chat-list/${user.userId}`
         );
+        if (!response.ok) throw new Error(`server ${response.status}`);
         const data = await response.json();
 
         const list = await Promise.all(
@@ -160,12 +165,20 @@ const ChatContext = ({ children }) => {
         setIsChatListLoading(false);
         setChatList(list);
         setTotalUnseenMsgCount(data.totalUnseenCount);
+        saveChatList(user.userId, { list, unseen: data.totalUnseenCount || 0 });
+        chatRetryRef.current.wait = 3000;
       } catch (err) {
-        notifyError("Error fetching chats:" + err);
-        setIsChatListLoading(false);
+        // Server asleep or offline: keep showing the saved chats and try again shortly
+        console.warn("Chat list not refreshed:", err);
+        const r = chatRetryRef.current;
+        r.timer = setTimeout(() => fetchChatsListsRef.current(), r.wait);
+        r.wait = Math.min(r.wait * 2, 30000);
       }
     }
   };
+
+  const fetchChatsListsRef = useRef(fetchChatsLists);
+  fetchChatsListsRef.current = fetchChatsLists;
 
   const markMessagesAsSeen = async (chatId) => {
     try {
@@ -198,6 +211,9 @@ const ChatContext = ({ children }) => {
 
   const fetchChatMessages = async (peerId) => {
     if (peerId) {
+      // Show saved messages at once, then replace them with the server's copy
+      const saved = loadMessages(user.userId, peerId);
+      if (saved) setMessages([...saved, ...pendingFor(user.userId, peerId)]);
       try {
         const response = await fetch(
           `${API_URL}/users/chats/${user.userId}/${peerId}`
@@ -207,10 +223,11 @@ const ChatContext = ({ children }) => {
         const chat = await response.json();
         await ensureIdentity(user.userId).catch(() => {});
         setChatId(chat.chat ? chat.chat._id : null);
-        setMessages([...(await decryptAll(chat.messages)), ...pendingFor(user.userId, peerId)]);
+        const fresh = await decryptAll(chat.messages);
+        saveMessages(user.userId, peerId, fresh);
+        setMessages([...fresh, ...pendingFor(user.userId, peerId)]);
       } catch (err) {
-        // notifyError('Error fetching chats:' + err)
-        setMessages(pendingFor(user.userId, peerId));
+        if (!saved) setMessages(pendingFor(user.userId, peerId));
       }
     }
   };
@@ -404,14 +421,30 @@ const ChatContext = ({ children }) => {
     if (!isAuthenticated) return;
     setCurrentUserId(user.userId);
     if (!socket) return;
+    let first = true;
     const join = () => {
       socket.emit("joinChat", user.userId);
       socket.emit("activeUser", user.userId);
+      // Back online (or the server woke up): bring the saved chats up to date
+      if (!first) fetchChatsLists();
+      first = false;
     };
     join();
     socket.on("connect", join);
     return () => socket.off("connect", join);
   }, [isAuthenticated, user, socket]);
+
+  // Keep the open chat's latest messages on this device
+  useEffect(() => {
+    if (!user || !user.userId || !selectedChatUserId) return;
+    const mine = messages.filter(
+      (m) =>
+        (m.senderId === user.userId && m.receiverId === selectedChatUserId) ||
+        (m.senderId === selectedChatUserId && m.receiverId === user.userId) ||
+        (m.senderId === user.userId && !m.receiverId)
+    );
+    if (mine.length) saveMessages(user.userId, selectedChatUserId, mine);
+  }, [messages, selectedChatUserId]);
 
   useEffect(() => {
     if (!socket) {

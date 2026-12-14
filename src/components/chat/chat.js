@@ -67,6 +67,7 @@ const Chat = () => {
     markMessagesAsSeen,
     activeUsers,
     isMessageSent,
+    isChatListLoading,
   } = useChat();
 
   //states
@@ -478,6 +479,10 @@ const Chat = () => {
               </div>
             )
           )
+        ) : isChatListLoading ? (
+          <div style={{ color: "#aaa" }} align="center">
+            <p>Loading chats…</p>
+          </div>
         ) : (
           <div style={{ color: "white" }} align="center">
             <p>No chat contact found.</p>
