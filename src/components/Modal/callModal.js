@@ -28,6 +28,7 @@ import "./Modal.css";
 
 //import components
 import CallCloseModal from "./CallCloseModal";
+import { GroupCallGrid, AddPersonButton } from "./GroupCall";
 
 const Modal = React.memo(() => {
 
@@ -57,6 +58,8 @@ const Modal = React.memo(() => {
     setOnCallClose,
     onCallClose,
     recipientUser,
+    isGroupCall,
+    participants,
   } = useCall();
   const { name, profile } = recipientUser;
 
@@ -67,6 +70,13 @@ const Modal = React.memo(() => {
   const [isRemoteAudioOn, setIsRemoteAudioOn] = useState(true);
 
   const muteRemoteAudio = () => {
+    if (isGroupCall) {
+      // Speaker off/on for everyone in the group call
+      const next = !isRemoteAudioOn;
+      participants.forEach((p) => p.stream && p.stream.getAudioTracks().forEach((t) => (t.enabled = next)));
+      setIsRemoteAudioOn(next);
+      return;
+    }
     if (peerStream.current) {
       const audioTracks = peerStream.current.getAudioTracks();
       if (audioTracks.length > 0) {
@@ -128,8 +138,11 @@ const Modal = React.memo(() => {
         </div>
       </div>
 
+      {/* Group call: everyone in a grid */}
+      {isGroupCall && !isMinimize && <GroupCallGrid />}
+
       {/* Modal Call Stream Container */}
-      <div className="call-modal-stream-container">
+      <div className="call-modal-stream-container" style={{ display: isGroupCall ? "none" : undefined }}>
         {currentCallType === "video" && peerStream.current ? (
           <div className="remote-video-container">
             <video
@@ -445,6 +458,7 @@ const Modal = React.memo(() => {
                   />
                 )}
               </div>
+              {isCallActive && <AddPersonButton />}
               <div
                 className="call-handlers call-hangup-handlers"
                 onClick={() => handleHangUp(user.userId)}

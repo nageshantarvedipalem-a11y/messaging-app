@@ -128,6 +128,15 @@ app.post("/users/auth/link-approve", async (req, res) => {
 });
 
 const activeUsers = new Set();
+const MAX_CALL_SIZE = 4;
+const callRooms = new Map(); // roomId -> Map(userId -> { peerId, name, profile })
+
+function leaveCallRoom(roomId, userId) {
+  const room = callRooms.get(roomId);
+  if (!room || !room.delete(userId)) return;
+  for (const id of room.keys()) io.to(id).emit("call-room-left", { roomId, userId });
+  if (!room.size) callRooms.delete(roomId);
+}
 const userSocketMap = new Map();
 const activeCalls = new Map();
 
@@ -202,10 +211,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("call-user", ({ from, to, name, profile, callType, rName, rProfile }) => {
+  socket.on("call-user", ({ from, to, name, profile, callType, rName, rProfile, roomId }) => {
     if (!from || !to) return;
     activeCalls.set(from, to);
-    io.to(to).emit("call-invitation", { from, name, profile, callType });
+    io.to(to).emit("call-invitation", { from, name, profile, callType, roomId });
     io.to(from).emit("recipientUser-details", { userId: to, name: rName, profile: rProfile, callType });
   });
 
@@ -234,7 +243,42 @@ io.on("connection", (socket) => {
     if (to) io.to(to).emit("call-not-answered", { message: "The call was not answered." });
   });
 
+  // ---- Group calls: a room of up to 4 people, everyone connected to everyone ----
+  socket.on("call-room-join", ({ roomId, userId, peerId, name, profile } = {}, reply) => {
+    const done = typeof reply === "function" ? reply : () => {};
+    if (!roomId || !userId || !peerId) return done({ error: "Missing call details" });
+    let room = callRooms.get(roomId);
+    if (!room) callRooms.set(roomId, (room = new Map()));
+    if (!room.has(userId) && room.size >= MAX_CALL_SIZE) return done({ error: "This call is full." });
+    const others = [...room.entries()].filter(([id]) => id !== userId).map(([id, v]) => ({ userId: id, ...v }));
+    room.set(userId, { peerId, name: name || "", profile: profile || "" });
+    socket.data.callRoom = { roomId, userId };
+    for (const o of others) io.to(o.userId).emit("call-room-joined", { roomId, userId, name, profile, size: room.size });
+    done({ others, size: room.size });
+  });
+
+  // Ring someone new into a call that's already going
+  socket.on("call-room-add", ({ roomId, from, to, name, profile, callType } = {}, reply) => {
+    const done = typeof reply === "function" ? reply : () => {};
+    const room = callRooms.get(roomId);
+    if (!room || !room.has(from)) return done({ error: "The call has ended." });
+    if (room.has(to)) return done({ error: "Already in the call." });
+    if (room.size >= MAX_CALL_SIZE) return done({ error: `A call can have up to ${MAX_CALL_SIZE} people.` });
+    io.to(to).emit("call-invitation", { from, name, profile, callType, roomId, group: true });
+    done({ ok: true });
+  });
+
+  socket.on("call-room-decline", ({ roomId, to, name } = {}) => {
+    if (to) io.to(to).emit("call-room-declined", { roomId, name });
+  });
+
+  socket.on("call-room-leave", ({ roomId, userId } = {}) => {
+    leaveCallRoom(roomId, userId);
+    if (socket.data.callRoom && socket.data.callRoom.roomId === roomId) socket.data.callRoom = null;
+  });
+
   socket.on("disconnect", () => {
+    if (socket.data.callRoom) leaveCallRoom(socket.data.callRoom.roomId, socket.data.callRoom.userId);
     for (const [t, v] of linkTokens) if (v.socketId === socket.id) linkTokens.delete(t);
     const userId = userSocketMap.get(socket.id);
     if (!userId) return;

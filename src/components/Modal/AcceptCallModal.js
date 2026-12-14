@@ -15,7 +15,7 @@ import { BsTelephoneFill } from "react-icons/bs";
 const AcceptCallModal = () => {
   //context
   const { acceptCall, callerDetails, rejectCall } = useCall();
-  const { name, profile, callType } = callerDetails;
+  const { name, profile, callType, group } = callerDetails;
 
   //states
   const [imageError, setImageError] = useState(false);
@@ -35,7 +35,9 @@ const AcceptCallModal = () => {
         )}
         <div className="caller-info">
           <span className="caller-name">{name}</span>
-          <span className="caller-desc">is requesting {callType} call... </span>
+          <span className="caller-desc">
+            {group ? `is adding you to a group ${callType} call…` : `is requesting ${callType} call...`}
+          </span>
         </div>
       </div>
       <div className="incoming-call-btn-container">

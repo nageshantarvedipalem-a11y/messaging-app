@@ -109,6 +109,25 @@ const post = (p, body) => fetch(B + p, { method: "POST", headers: J, body: JSON.
   const cur = await (await fetch(`${B}/users/keys/current/${a.userId}`)).json();
   assert.strictEqual(cur.keyId, "testkey0001", "current key returned");
   assert.strictEqual((await keyEvt).userId, a.userId, "new key announced so queued messages can send");
+  // Group calls: rooms of up to 4, join tells the others, leave too
+  const ack = (sock, ev, data) => new Promise((res) => sock.emit(ev, data, res));
+  const room = `call_test_${Date.now()}`;
+  const j1 = await ack(sa, "call-room-join", { roomId: room, userId: a.userId, peerId: "pa", name: "A" });
+  assert(j1.others.length === 0, "first in the room");
+  const joinedEvt = waitFor(sa, "call-room-joined");
+  const j2 = await ack(sb, "call-room-join", { roomId: room, userId: b.userId, peerId: "pb", name: "B" });
+  assert(j2.others.length === 1 && j2.others[0].peerId === "pa", "second sees the first's peer id");
+  assert.strictEqual((await joinedEvt).size, 2, "first told someone joined");
+  // Ringing someone who's already in the call is refused
+  assert((await ack(sa, "call-room-add", { roomId: room, from: a.userId, to: b.userId })).error, "can't add someone already in");
+  for (let i = 0; i < 2; i++)
+    await ack(sa, "call-room-join", { roomId: room, userId: `filler${i}`, peerId: `pf${i}` });
+  assert((await ack(sa, "call-room-join", { roomId: room, userId: "fifth", peerId: "p5" })).error, "room is capped at 4");
+  sa.emit("call-room-leave", { roomId: room, userId: "filler1" });
+  const leftEvt = waitFor(sb, "call-room-left");
+  sa.emit("call-room-leave", { roomId: room, userId: a.userId });
+  assert.strictEqual((await leftEvt).userId, "filler1", "others told when someone leaves");
+
   sa.close();
   sb.close();
   const priv = await post("/users/auth/keys", { userId: a.userId, keyId: "testkey0002", publicKey: JSON.stringify({ kty: "EC", crv: "P-256", d: "secret" }) });

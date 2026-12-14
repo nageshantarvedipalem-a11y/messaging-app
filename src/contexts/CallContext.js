@@ -54,6 +54,15 @@ const CallContext = ({ children }) => {
   const [callStatus, setCallStatus] = useState("");
   const [callEndAt, setCallEndAt] = useState("");
   const [recipientUser, setRecipientUser]=useState({});
+  // Group calls: everyone else in the call, each with their own stream
+  const [participants, setParticipants] = useState([]); // [{ userId, name, profile, stream }]
+  const [isGroupCall, setIsGroupCall] = useState(false);
+  const roomIdRef = useRef(null);
+  const groupModeRef = useRef(false);
+  const connsRef = useRef(new Map()); // userId -> MediaConnection
+  const leavingRef = useRef(false);
+  const callerRef = useRef({}); // who invited me (for the effect's handlers)
+  const groupRef = useRef({}); // latest group helpers, for socket/peer handlers
 
   // Refs for streaming and timers
   const currentStream = useRef(null);
@@ -101,6 +110,18 @@ const CallContext = ({ children }) => {
 
       // Media arrives only after this device accepted the call
       const onIncomingMedia = (conn) => {
+        const meta = conn.metadata || {};
+        if (meta.roomId) {
+          // Someone who just joined my group call is connecting to me
+          if (meta.roomId === roomIdRef.current && currentStream.current) {
+            conn.answer(currentStream.current);
+            groupRef.current.enterGroupMode();
+            groupRef.current.attachConn(meta.userId, meta.name, meta.profile, conn);
+          } else {
+            conn.close();
+          }
+          return;
+        }
         const stream = answeredStreamRef.current;
         if (!stream) {
           conn.close();
@@ -110,6 +131,8 @@ const CallContext = ({ children }) => {
         mediaConnRef.current = conn;
         conn.answer(stream);
         watchConnection(conn);
+        const caller = callerRef.current;
+        groupRef.current.trackConn(caller.userId, caller.name, caller.profile, conn);
         conn.on("stream", (remoteStream) => {
           peerStream.current = remoteStream;
           setIsCallActive(true);
@@ -117,6 +140,7 @@ const CallContext = ({ children }) => {
           setCallNotAnswered(false);
         });
         conn.on("close", () => {
+          if (groupModeRef.current) return; // handled per person (trackConn)
           handleHangUpRef.current && handleHangUpRef.current(user.userId);
           stopCallTimer();
         });
@@ -172,13 +196,22 @@ const CallContext = ({ children }) => {
       };
       socket.on("connect", onSocketConnect);
 
-      const handleCallInvitation = ({ from, name, profile, callType }) => {
-        setIncomingCall({ from });
+      const handleCallInvitation = ({ from, name, profile, callType, roomId, group }) => {
+        if (group && (currentStream.current || groupModeRef.current)) return; // already in a call
+        callerRef.current = { userId: from, name, profile };
+        setIncomingCall({ from, roomId, group: !!group });
         setPlayRingtone(true);
         setCallNotAnswered(false);
         setIsCalling(false);
-        setCallerDetails({ userId: from, name, profile, callType });
+        setCallerDetails({ userId: from, name, profile, callType, roomId, group: !!group });
         fetchCallHistory();
+        if (group) {
+          clearTimeout(timeOut.current);
+          timeOut.current = setTimeout(() => {
+            setIncomingCall((cur) => (cur && cur.roomId === roomId ? null : cur));
+            setPlayRingtone(false);
+          }, 30000);
+        }
       };
 
       const handleRecipientDetails = ({ userId, name, profile, callType }) => {
@@ -204,6 +237,9 @@ const CallContext = ({ children }) => {
       };
 
       const handleCallEnded = ({ from, to } = {}) => {
+        if (groupModeRef.current) return; // in a group call people leave one by one
+        if (roomIdRef.current) socket.emit("call-room-leave", { roomId: roomIdRef.current, userId: user.userId });
+        roomIdRef.current = null;
         setPlayRingtone(false);
         setIncomingCall(null);
         setIsCalling(false);
@@ -249,11 +285,15 @@ const CallContext = ({ children }) => {
         const conn = peerRef.current.call(peerId, stream);
         mediaConnRef.current = conn;
         watchConnection(conn);
+        const r = groupRef.current.recipient || {};
+        groupRef.current.trackConn(r.userId, r.name, r.profile, conn);
+        groupRef.current.joinRoom();
         conn.on("stream", (remoteStream) => {
           peerStream.current = remoteStream;
           setIsCallActive(true);
         });
         conn.on("close", () => {
+          if (groupModeRef.current) return; // handled per person (trackConn)
           handleHangUpRef.current && handleHangUpRef.current(user.userId);
           clearTimeout(timeOut.current);
           stopCallTimer();
@@ -265,6 +305,23 @@ const CallContext = ({ children }) => {
         setPlayRingtone(false);
       };
       socket.on("call-answered-elsewhere", handleAnsweredElsewhere);
+
+      // Group call roster changes
+      const onRoomJoined = ({ roomId, userId, name, profile, size }) => {
+        if (roomId !== roomIdRef.current) return;
+        groupRef.current.upsertParticipant({ userId, name, profile }); // tile shows "Connecting…"
+        // The other half of a 1:1 call joins too; only a 3rd person makes it a group call
+        if (size > 2) groupRef.current.enterGroupMode();
+      };
+      const onRoomLeft = ({ roomId, userId }) => {
+        if (roomId === roomIdRef.current) groupRef.current.removeParticipant(userId);
+      };
+      const onRoomDeclined = ({ roomId, name }) => {
+        if (roomId === roomIdRef.current) notifyWarning(`${name || "They"} didn't join the call`);
+      };
+      socket.on("call-room-joined", onRoomJoined);
+      socket.on("call-room-left", onRoomLeft);
+      socket.on("call-room-declined", onRoomDeclined);
       socket.on("call-accepted", handleAccepted);
 
       // Cleanup on component unmount
@@ -274,6 +331,9 @@ const CallContext = ({ children }) => {
         socket.off("connect", onSocketConnect);
         peer && peer.destroy();
         socket.off("call-answered-elsewhere", handleAnsweredElsewhere);
+        socket.off("call-room-joined", onRoomJoined);
+        socket.off("call-room-left", onRoomLeft);
+        socket.off("call-room-declined", onRoomDeclined);
         socket.off("call-invitation", handleCallInvitation);
         socket.off("recipientUser-details", handleRecipientDetails);
         socket.off("call-rejected", handleCallRejected);
@@ -286,6 +346,135 @@ const CallContext = ({ children }) => {
       };
     }
   }, [user, socket]);
+
+  // ---------- group calls ----------
+  const upsertParticipant = (p) =>
+    setParticipants((list) => {
+      const i = list.findIndex((x) => x.userId === p.userId);
+      if (i === -1) return [...list, { stream: null, ...p }];
+      const next = [...list];
+      next[i] = { ...next[i], ...Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined)) };
+      return next;
+    });
+
+  const enterGroupMode = () => {
+    if (groupModeRef.current) return;
+    groupModeRef.current = true;
+    setIsGroupCall(true);
+  };
+
+  // Remember a connection to one person; in group mode its end only removes them
+  const trackConn = (userId, name, profile, conn) => {
+    if (!userId) return;
+    connsRef.current.set(userId, conn);
+    upsertParticipant({ userId, name, profile });
+    conn.on("stream", (stream) => upsertParticipant({ userId, stream }));
+    conn.on("close", () => {
+      if (groupModeRef.current && connsRef.current.get(userId) === conn) removeParticipant(userId);
+    });
+  };
+
+  // A new person connecting to everyone in a group call
+  const attachConn = (userId, name, profile, conn) => {
+    trackConn(userId, name, profile, conn);
+    conn.on("stream", () => {
+      setIsCallActive(true);
+      setIsCalling(true);
+    });
+    setTimeout(() => {
+      const p = connsRef.current.get(userId);
+      if (p === conn && !conn.remoteStream) {
+        notifyWarning(`Couldn't connect to ${name || "one person"}`);
+        removeParticipant(userId);
+      }
+    }, 25000);
+  };
+
+  const removeParticipant = (userId) => {
+    const conn = connsRef.current.get(userId);
+    connsRef.current.delete(userId);
+    if (conn) {
+      try {
+        conn.close();
+      } catch {}
+    }
+    setParticipants((list) => list.filter((p) => p.userId !== userId));
+    // Last other person left: the call is over for me too
+    if (groupModeRef.current && !leavingRef.current && connsRef.current.size === 0) {
+      groupRef.current.leave && groupRef.current.leave("Call ended");
+    }
+  };
+
+  const joinRoom = () =>
+    new Promise((resolve) => {
+      if (!roomIdRef.current || !peerRef.current) return resolve({ error: "No call" });
+      socket.emit(
+        "call-room-join",
+        {
+          roomId: roomIdRef.current,
+          userId: user.userId,
+          peerId: devicePeerIdRef.current,
+          name: user.name,
+          profile: user.profile,
+        },
+        resolve
+      );
+    });
+
+  // Ring someone into the current call
+  const addToCall = (contact) =>
+    new Promise((resolve) => {
+      if (!roomIdRef.current) return resolve({ error: "No call in progress" });
+      socket.emit(
+        "call-room-add",
+        {
+          roomId: roomIdRef.current,
+          from: user.userId,
+          to: contact.userId,
+          name: user.name,
+          profile: user.profile,
+          callType: currentCallType,
+        },
+        (res) => {
+          if (res && res.error) notifyError(res.error);
+          else notifySuccess(`Calling ${contact.name}…`);
+          resolve(res || {});
+        }
+      );
+    });
+
+  // Accept an invite into a group call: connect to everyone already there
+  const acceptGroupCall = async (callType) => {
+    const invite = incomingCall;
+    setIncomingCall(null);
+    setPlayRingtone(false);
+    clearTimeout(timeOut.current);
+    setCurrentCallType(callType);
+    if (!currentStream.current) {
+      currentStream.current = await navigator.mediaDevices.getUserMedia({ video: callType === "video", audio: true });
+    }
+    roomIdRef.current = invite.roomId;
+    enterGroupMode();
+    setRecipientUser({ name: callerDetails.name, profile: callerDetails.profile });
+    setIsCalling(true);
+    if (!(await waitForPeer())) {
+      failCall("Couldn't connect the call. Check your internet and try again.");
+      return;
+    }
+    const res = await joinRoom();
+    if (res.error) {
+      failCall(res.error);
+      return;
+    }
+    for (const o of res.others || []) {
+      const conn = peerRef.current.call(o.peerId, currentStream.current, {
+        metadata: { roomId: invite.roomId, userId: user.userId, name: user.name, profile: user.profile },
+      });
+      attachConn(o.userId, o.name, o.profile, conn);
+    }
+  };
+
+  groupRef.current = { enterGroupMode, attachConn, trackConn, upsertParticipant, removeParticipant, joinRoom, recipient: recipientUser };
 
   // Wait (up to 10s) until this device is registered with the call server
   const waitForPeer = (ms = 10000) =>
@@ -340,6 +529,8 @@ const CallContext = ({ children }) => {
       clearTimeout(timeOut.current);
 
       if (!incomingCall) return;
+      if (incomingCall.group) return await acceptGroupCall(callType);
+      roomIdRef.current = incomingCall.roomId || null;
 
       setPlayRingtone(false);
       setCurrentCallType(callType);
@@ -371,6 +562,7 @@ const CallContext = ({ children }) => {
         callType,
         peerId: devicePeerIdRef.current,
       });
+      joinRoom();
       fetchCallHistory();
     } catch (err) {
       console.error("Error in acceptCall:", err.message, err);
@@ -381,6 +573,7 @@ const CallContext = ({ children }) => {
   };
 
   const handleHangUp = (id) => {
+    if (groupModeRef.current) return leaveGroupCall();
     let to;
     if (id !== callerDetails.userId) {
       to = callerDetails.userId || selectedChatUserId;
@@ -395,6 +588,10 @@ const CallContext = ({ children }) => {
     }
     // Notify the remote peer about the hang-up
     socket.emit("call-ended", { from: id, to });
+    if (roomIdRef.current) socket.emit("call-room-leave", { roomId: roomIdRef.current, userId: user.userId });
+    roomIdRef.current = null;
+    connsRef.current.clear();
+    setParticipants([]);
     answeredStreamRef.current = null;
     if (mediaConnRef.current) {
       const c = mediaConnRef.current;
@@ -413,7 +610,48 @@ const CallContext = ({ children }) => {
 
   handleHangUpRef.current = handleHangUp;
 
+  // Leave a group call; the others carry on
+  const leaveGroupCall = (message = "You left the call") => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    if (roomIdRef.current) socket.emit("call-room-leave", { roomId: roomIdRef.current, userId: user.userId });
+    for (const conn of connsRef.current.values()) {
+      try {
+        conn.close();
+      } catch {}
+    }
+    connsRef.current.clear();
+    if (mediaConnRef.current) {
+      try {
+        mediaConnRef.current.close();
+      } catch {}
+      mediaConnRef.current = null;
+    }
+    answeredStreamRef.current = null;
+    roomIdRef.current = null;
+    groupModeRef.current = false;
+    setIsGroupCall(false);
+    setParticipants([]);
+    removeStreaming();
+    setIsCallActive(false);
+    setIsCalling(false);
+    setIsRinging(false);
+    setIncomingCall(null);
+    stopCallTimer();
+    clearTimeout(timeOut.current);
+    notifySuccess(message);
+    leavingRef.current = false;
+  };
+  groupRef.current.leave = leaveGroupCall;
+
   const rejectCall = () => {
+    if (incomingCall && incomingCall.group) {
+      socket.emit("call-room-decline", { roomId: incomingCall.roomId, to: callerDetails.userId, name: user.name });
+      setIncomingCall(null);
+      setPlayRingtone(false);
+      clearTimeout(timeOut.current);
+      return;
+    }
     setIncomingCall(null);
     setPlayRingtone(false);
     setIsRinging(false);
@@ -480,8 +718,16 @@ const CallContext = ({ children }) => {
         mediaConstraints
       );
 
+      // Every call gets a room, so more people can be added later
+      roomIdRef.current = `call_${user.userId}_${Date.now().toString(36)}`;
+      groupModeRef.current = false;
+      setIsGroupCall(false);
+      setParticipants([]);
+      connsRef.current.clear();
+
       // Notify recipient
       socket.emit("call-user", {
+        roomId: roomIdRef.current,
         from: user.userId,
         to: userId,
         name: user.name,
@@ -636,6 +882,9 @@ const CallContext = ({ children }) => {
   return (
     <context.Provider
       value={{
+        participants,
+        isGroupCall,
+        addToCall,
         myPeerId,
         currentStream,
         peerStream,
