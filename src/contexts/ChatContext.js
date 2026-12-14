@@ -13,6 +13,7 @@ import axios from "axios";
 import { useToast } from "./ToastContext";
 import { useAuth } from "./AuthContext";
 import { ensureIdentity, encryptFor, decryptText, e2eSupported } from "../services/e2e";
+import { watchSocket } from "../services/net";
 
 // Decrypt the text of a list of messages (non-encrypted text passes through)
 const decryptAll = (list) =>
@@ -24,6 +25,7 @@ let socket;
 const getSocket = () => {
   if (!socket) {
     socket = io(`${API_URL}`);
+    watchSocket(socket);
   }
   return socket;
 };

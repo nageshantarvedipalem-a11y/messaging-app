@@ -9,3 +9,32 @@ body {
 }
 
 
+
+/* "Connecting…" bar shown while the server can't be reached */
+.connection-bar {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-radius: 0 0 10px 10px;
+  background: #f0b429;
+  color: #1f1f1f;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.connection-bar__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #1f1f1f;
+  animation: connection-bar-pulse 1s ease-in-out infinite;
+}
+@keyframes connection-bar-pulse {
+  50% { opacity: 0.25; }
+}

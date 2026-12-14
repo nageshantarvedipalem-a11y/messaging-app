@@ -20,6 +20,7 @@ import MobileSplash from "./mobile/MobileSplash";
 // toast
 import "react-toastify/dist/ReactToastify.css";
 import { ToastContainer } from "react-toastify";
+import ConnectionBar from "./components/ConnectionBar";
 
 function App() {
   const isMobile = useIsMobile();
@@ -40,6 +41,7 @@ function App() {
           <>
             <ScrollToTop />
             <ToastContainer />
+            <ConnectionBar />
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/link" element={<LinkDevice />} />
