@@ -6,7 +6,9 @@ import { isNetworkError } from '../services/net';
 const toastContext = createContext(null);
 
 const ToastService = ({children}) => {
+  // Same text twice in a row shows once (e.g. "call ended" from several events)
   const notifySuccess = (message) => toast.success(message, {
+    toastId: `ok:${message}`,
     position: "top-center",
     autoClose: 3000,
     hideProgressBar: true,

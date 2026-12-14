@@ -398,14 +398,19 @@ const ChatContext = ({ children }) => {
     if (currentUserId) fetchChatsLists();
   }, [currentUserId]);
 
+  // Join my room on the server, and again after every reconnect: a server
+  // restart forgets rooms, and without it no messages or calls reach me
   useEffect(() => {
-    if (isAuthenticated) {
-      setCurrentUserId(user.userId);
-      if (socket) {
-        socket.emit("joinChat", user.userId);
-        socket.emit("activeUser", user.userId);
-      }
-    }
+    if (!isAuthenticated) return;
+    setCurrentUserId(user.userId);
+    if (!socket) return;
+    const join = () => {
+      socket.emit("joinChat", user.userId);
+      socket.emit("activeUser", user.userId);
+    };
+    join();
+    socket.on("connect", join);
+    return () => socket.off("connect", join);
   }, [isAuthenticated, user, socket]);
 
   useEffect(() => {

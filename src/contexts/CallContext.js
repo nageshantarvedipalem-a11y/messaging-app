@@ -63,6 +63,7 @@ const CallContext = ({ children }) => {
   const answeredStreamRef = useRef(null); // set when this device accepted
   const mediaConnRef = useRef(null);
   const handleHangUpRef = useRef(null);
+  const failCallRef = useRef(null);
   const timeOut = useRef();
   const startTimeRef = useRef(null);
   const timerIntervalRef = useRef(null);
@@ -73,15 +74,61 @@ const CallContext = ({ children }) => {
       let peer = null;
       let cancelled = false;
       setMyPeerId(user.userId); // identity used in signalling
-      const devicePeerId = `${String(user.userId).replace(/[^A-Za-z0-9]+/g, "-")}-${Math.random().toString(36).slice(2, 10)}`;
-      devicePeerIdRef.current = devicePeerId;
+      const newDeviceId = () =>
+        `${String(user.userId).replace(/[^A-Za-z0-9]+/g, "-")}-${Math.random().toString(36).slice(2, 10)}`;
+      devicePeerIdRef.current = newDeviceId();
+      let retryTimer = null;
+      let attempt = 0;
 
-      (async () => {
+      // Keep the call connection alive: a backend restart (every deploy, or
+      // Render waking up) drops it, and without it calls ring but never connect.
+      const scheduleReconnect = () => {
+        if (cancelled || retryTimer) return;
+        const wait = Math.min(15000, 1000 * 2 ** attempt++);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (cancelled) return;
+          if (!peer || peer.destroyed) createPeer();
+          else if (peer.disconnected) {
+            try {
+              peer.reconnect();
+            } catch {
+              scheduleReconnect();
+            }
+          }
+        }, wait);
+      };
+
+      // Media arrives only after this device accepted the call
+      const onIncomingMedia = (conn) => {
+        const stream = answeredStreamRef.current;
+        if (!stream) {
+          conn.close();
+          return;
+        }
+        answeredStreamRef.current = null;
+        mediaConnRef.current = conn;
+        conn.answer(stream);
+        watchConnection(conn);
+        conn.on("stream", (remoteStream) => {
+          peerStream.current = remoteStream;
+          setIsCallActive(true);
+          setIsCalling(true);
+          setCallNotAnswered(false);
+        });
+        conn.on("close", () => {
+          handleHangUpRef.current && handleHangUpRef.current(user.userId);
+          stopCallTimer();
+        });
+      };
+
+      const createPeer = async () => {
         const iceServers = await fetchIceServers();
         if (cancelled) return;
+        if (peer && !peer.destroyed) peer.destroy();
         const api = new URL(API_URL);
         const secure = api.protocol === "https:";
-        peer = new Peer(devicePeerId, {
+        peer = new Peer(devicePeerIdRef.current, {
           host: api.hostname,
           port: Number(api.port) || (secure ? 443 : 80),
           path: "/peerjs",
@@ -89,31 +136,41 @@ const CallContext = ({ children }) => {
           config: { iceServers },
         });
         peerRef.current = peer;
-        peer.on("error", (e) => console.warn("Call connection error:", e.type || e.message));
-        peer.on("disconnected", () => !peer.destroyed && peer.reconnect());
-
-        // Media arrives only after this device accepted the call
-        peer.on("call", (conn) => {
-          const stream = answeredStreamRef.current;
-          if (!stream) {
-            conn.close();
-            return;
-          }
-          answeredStreamRef.current = null;
-          mediaConnRef.current = conn;
-          conn.answer(stream);
-          conn.on("stream", (remoteStream) => {
-            peerStream.current = remoteStream;
-            setIsCallActive(true);
-            setIsCalling(true);
-            setCallNotAnswered(false);
-          });
-          conn.on("close", () => {
-            handleHangUpRef.current && handleHangUpRef.current(user.userId);
-            stopCallTimer();
-          });
+        peer.on("open", () => {
+          attempt = 0;
         });
-      })();
+        peer.on("error", (e) => {
+          console.warn("Call connection error:", e.type || e.message);
+          if (e.type === "peer-unavailable") {
+            failCallRef.current && failCallRef.current("Couldn't reach them. Ask them to reopen the app and try again.");
+          } else if (e.type === "unavailable-id") {
+            devicePeerIdRef.current = newDeviceId(); // old id still held by the server
+            peer.destroy();
+            scheduleReconnect();
+          } else if (["network", "server-error", "socket-error", "socket-closed"].includes(e.type)) {
+            scheduleReconnect();
+          }
+        });
+        peer.on("disconnected", () => !peer.destroyed && scheduleReconnect());
+        peer.on("call", onIncomingMedia);
+      };
+      createPeer();
+
+      // The chat socket reconnected, so the server is back: retry right away
+      const onSocketConnect = () => {
+        attempt = 0;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        if (!peer || peer.destroyed) createPeer();
+        else if (peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch {
+            scheduleReconnect();
+          }
+        }
+      };
+      socket.on("connect", onSocketConnect);
 
       const handleCallInvitation = ({ from, name, profile, callType }) => {
         setIncomingCall({ from });
@@ -178,14 +235,20 @@ const CallContext = ({ children }) => {
       );
 
       // Caller side: the other person accepted on one of their devices
-      const handleAccepted = ({ peerId }) => {
+      const handleAccepted = async ({ peerId }) => {
         setIsRinging(false);
         fetchCallHistory();
-        const stream = currentStream.current;
-        if (!peerId || !stream || !peerRef.current) return;
         clearTimeout(timeOut.current);
+        if (!peerId || !currentStream.current) return;
+        if (!(await waitForPeer())) {
+          failCallRef.current && failCallRef.current("Couldn't connect the call. Check your internet and try again.");
+          return;
+        }
+        const stream = currentStream.current;
+        if (!stream) return; // hung up while we were reconnecting
         const conn = peerRef.current.call(peerId, stream);
         mediaConnRef.current = conn;
+        watchConnection(conn);
         conn.on("stream", (remoteStream) => {
           peerStream.current = remoteStream;
           setIsCallActive(true);
@@ -207,6 +270,8 @@ const CallContext = ({ children }) => {
       // Cleanup on component unmount
       return () => {
         cancelled = true;
+        clearTimeout(retryTimer);
+        socket.off("connect", onSocketConnect);
         peer && peer.destroy();
         socket.off("call-answered-elsewhere", handleAnsweredElsewhere);
         socket.off("call-invitation", handleCallInvitation);
@@ -221,6 +286,54 @@ const CallContext = ({ children }) => {
       };
     }
   }, [user, socket]);
+
+  // Wait (up to 10s) until this device is registered with the call server
+  const waitForPeer = (ms = 10000) =>
+    new Promise((resolve) => {
+      const p = peerRef.current;
+      if (p && p.open) return resolve(true);
+      const started = Date.now();
+      const tick = setInterval(() => {
+        const cur = peerRef.current;
+        if (cur && cur.open) {
+          clearInterval(tick);
+          resolve(true);
+        } else if (Date.now() - started > ms) {
+          clearInterval(tick);
+          resolve(false);
+        } else if (cur && cur.disconnected && !cur.destroyed) {
+          try {
+            cur.reconnect();
+          } catch {}
+        }
+      }, 300);
+    });
+
+  // End a call that can't connect, with a message instead of "Calling…" forever
+  const failCall = (message) => {
+    if (!currentStream.current && !mediaConnRef.current) return; // no call in progress
+    notifyError(message);
+    handleHangUpRef.current && handleHangUpRef.current(user.userId);
+  };
+  failCallRef.current = failCall;
+
+  // Give up if audio/video doesn't start flowing, e.g. a network that blocks
+  // direct calls (needs a TURN relay)
+  const watchConnection = (conn) => {
+    const timer = setTimeout(() => {
+      if (mediaConnRef.current === conn && !peerStream.current) {
+        failCall("Couldn't connect the call. Your network may be blocking calls.");
+      }
+    }, 25000);
+    conn.on("stream", () => clearTimeout(timer));
+    conn.on("close", () => clearTimeout(timer));
+    conn.on("iceStateChanged", (state) => {
+      if (state === "failed" && mediaConnRef.current === conn) {
+        clearTimeout(timer);
+        failCall("Couldn't connect the call. Your network may be blocking calls.");
+      }
+    });
+  };
 
   const acceptCall = async (callType) => {
     try {
@@ -244,6 +357,13 @@ const CallContext = ({ children }) => {
 
       answeredStreamRef.current = currentStream.current;
       setIncomingCall(null);
+
+      // Make sure the call connection is up before telling the caller where to connect
+      if (!(await waitForPeer())) {
+        answeredStreamRef.current = null;
+        failCall("Couldn't connect the call. Check your internet and try again.");
+        return;
+      }
 
       // Tell the caller which device to connect to; media follows via peer.on("call")
       socket.emit("call-accepted", {
