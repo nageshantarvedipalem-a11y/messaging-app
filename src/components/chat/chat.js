@@ -330,7 +330,7 @@ const Chat = () => {
     setIsAddNewContactVisible((prev) => !prev);
   };
 
-  // Phone number with country code, e.g. +91 98765 43210
+  // Phone number, with or without country code (98765 43210 or +91 98765 43210)
   const validateContact = (value) => {
     const digits = String(value).replace(/\D/g, "");
     return digits.length >= 8 && digits.length <= 15;
@@ -352,11 +352,12 @@ const Chat = () => {
     }
 
     if (!validateContact(addEmail)) {
-      setErrors({ email: "Enter the number with country code, e.g. +91 98765 43210" });
+      setErrors({ email: "Enter a valid phone number, e.g. 98765 43210" });
       return;
     }
-    const contact = addEmail.trim().startsWith("+") ? addEmail.trim() : "+" + addEmail.replace(/\D/g, "");
-    saveChatList(user.userId, contact, "");
+    // Send it as typed: the server adds your own country code (e.g. +91)
+    // when it's missing, same as the mobile app.
+    saveChatList(user.userId, addEmail.trim(), "");
   };
 
   const saveChatList = async (userId, contact, lastMessage) => {
@@ -885,7 +886,7 @@ const Chat = () => {
               name="emailOrUserId"
               value={addEmail}
               onChange={handleChange}
-              placeholder="Phone number, e.g. +91 98765 43210"
+              placeholder="Phone number, e.g. 98765 43210"
               inputMode="tel"
               className={errors.email ? "error-input" : ""}
             />
